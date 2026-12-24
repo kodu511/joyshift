@@ -5,6 +5,7 @@ import { dualsense } from './dualsense.js';
 import { WELL } from './looks.js';
 import { light, ringMaterial, satin, shellMaterial, silver, stickMaterial, wave } from './materials.js';
 import { Spring } from './physics.js';
+import { series } from './series.js';
 import { mirrored } from './shapes.js';
 
 const FACE = { a: '#25c46a', b: '#ff3f38', x: '#2f86ff', y: '#ffb514' };
@@ -155,7 +156,7 @@ export function buildPad(look, shapes) {
   /** Every input: where its label points, how it moves, and what lights up. */
   const parts = {};
   const add = (name, part) => { parts[name] = { press: new Spring(1100, 21), glow: 0, down: false, lit: [], ...part }; };
-  (look.form === 'dualsense' ? dualsense : sculpted)(look, shapes, { root, shadowed, parts, add, lead: LEAD });
+  ({ dualsense, series }[look.form] ?? sculpted)(look, shapes, { root, shadowed, parts, add, lead: LEAD });
 
   // The whole controller hangs on springs.
   const pose = {
@@ -185,10 +186,10 @@ export function buildPad(look, shapes) {
     },
 
     setKind(kind) {
-      const shapes = kind === 'playstation' || look.form === 'dualsense';
+      const shapes = look.form === 'dualsense' || kind === 'playstation' && look.form !== 'series';
       for (const name of ['a', 'b', 'x', 'y']) {
         parts[name].color = (shapes ? PLAYSTATION : FACE)[name];
-        if (!parts[name].mark) continue; // the symbol is part of the model
+        if (look.form !== 'xbox') continue; // the symbol is part of the model
         const m = parts[name].mark.material; m.map?.dispose();
         m.map = symbol(shapes ? SHAPES[name] : letter(kind === 'nintendo' ? NINTENDO[name] : name.toUpperCase()));
         m.needsUpdate = true;

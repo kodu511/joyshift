@@ -4,7 +4,7 @@ Hold one controller button and use the others to control the PC. Written in Rust
 
 ## Use it
 
-1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense or DualSense grid) and the color of the waves.
+1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense, DualSense grid, Xbox or Xbox grid) and the color of the waves.
 2. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |
@@ -45,6 +45,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
 - `ui/src/` is the page inside the window, with Three.js for the 3D controller. `looks.js` lists the controllers to choose from; a new shape also needs its files in `src/win/window.rs`. `body.js` sculpts the Xbox shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
 - `ui/models/dualsense/` has the DualSense model, and the script that cut it into moving parts.
+- `ui/models/xbox/` has the Xbox Series X|S model, and the script that made it from an Xbox Elite controller.
 
 After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 
@@ -55,3 +56,5 @@ After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui
 ## Credits
 
 The DualSense is based on ["Dualsense"](https://sketchfab.com/3d-models/dualsense-98bcc300aba0450a83f7a044f616b544) by [Chizuko V](https://sketchfab.com/chizuk0), licensed under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). It was cut into moving parts and recolored. DualSense and PlayStation are trademarks of Sony, which has nothing to do with JoyShift.
+
+The Xbox Series X|S controller is based on ["Xbox Elite Controller"](https://sketchfab.com/3d-models/xbox-elite-controller-32aad0ff25f7446b8afe649ea3cc9e43) by [Rusfort](https://sketchfab.com/Rusfort), licensed under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). It was reshaped into the standard controller: new D-pad and Share button, one smooth front, no paddles, new colors and textures, and cut into moving parts. Xbox is a trademark of Microsoft, which has nothing to do with JoyShift.

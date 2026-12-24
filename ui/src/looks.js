@@ -63,12 +63,29 @@ const dualsense = (id, name, color, grid) => ({
   paint: { shell: [color] }, // for the icon
 });
 
+/** The Xbox Series X|S controller, from a finished model in models/xbox/. series.js puts it together. */
+const series = (id, name, grid, paint) => ({
+  id, name, grid, form: 'series', credit: 'Model based on Rusfort, CC BY 4.0',
+  half: FORMS.xbox.half,
+  spot: { leftStick: [-4.05, 1.23], rightStick: [2.03, -1.3], dpad: [-2.07, -1.48] },
+  tips: [-6.1, -4.5],
+  paint: { small: ['#141517', 0.42], smallMark: '#b9babd', stick: ['#252526', 0.58], ring: ['#101113', 0.22], button: ['#0b0b0d', 0.3], inside: ['#0a0a0b', 0.35], ...paint },
+});
+
 /** Parts without a color light up in the wave color. Each paint is a color and how rough it is. */
 export const LOOKS = [
   xbox('light', 'Light grid', '#8b8d91', '0.055, 0.056, 0.06'),
   xbox('dark', 'Dark grid', '#626468', '0.035, 0.036, 0.039'),
   dualsense('dualsense', 'DualSense', '#eeeff1', false),
   dualsense('dualsense-grid', 'DualSense grid', '#7d7f83', true),
+  series('series', 'Xbox', false, {
+    shell: ['#424244', 0.52], back: ['#313133', 0.6], bridge: ['#29292a', 0.42], bumper: ['#2b2b2c', 0.42], trigger: ['#2b2b2c', 0.46], dpad: ['#2f2f30', 0.34],
+    letters: { a: '#6cc24a', b: '#e2493f', x: '#3f9be0', y: '#f2c51d' }, home: '#f3f4f5', homeMark: '#232427',
+  }),
+  series('series-grid', 'Xbox grid', true, {
+    shell: ['#6d6f73', 0.5], back: ['#37383b', 0.6], bridge: ['#1c1d1f', 0.35], bumper: ['#1c1d1f', 0.35], trigger: ['#1c1d1f', 0.42], dpad: ['#4c4c4e', 0.3],
+    letters: { a: '#e9eaec', b: '#e9eaec', x: '#e9eaec', y: '#e9eaec' }, home: '#c9cbcf', homeMark: '#2e2f32',
+  }),
 ];
 
 export const WELL = 1.27; // radius of the hollow under a stick

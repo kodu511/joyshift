@@ -193,11 +193,11 @@ const GREY = {
 /** The DualSense's plastic. Its color, roughness and small dents come from pictures. `kind` is what the part is. */
 export function modelMaterial({ spot, grid }, maps, kind, contacts) {
   const face = kind === 'shell' || kind === 'pad', tiled = grid && kind === 'shell';
-  contactMap ??= bake(contacts);
+  baked.dualsense ??= bake(contacts);
   return detail(paint({ color: '#ffffff', roughness: 1, map: maps.color, normalMap: maps.normal, normalScale: new THREE.Vector2(0.4, 0.4), roughnessMap: maps.finish }), {
     // Beats lift the shell toward the player, as one piece, so that no gaps open.
     swell: face && 'transformed.z += min(softLight(position.xy).a, 1.0) * 0.05 * smoothstep(-0.5, 0.5, position.z);',
-    uniforms: { uFace: { value: contactMap } },
+    uniforms: { uFace: { value: baked.dualsense } },
     declare: `uniform sampler2D uFace; float open, soft, tint; vec3 lit;\n${GRID}`,
     height: tiled ? 'tile(p, 0.07) * 0.018 * open * (1.0 - smoothstep(0.18, 0.4, soft))' : '0.0',
     color: /* glsl */`
@@ -214,7 +214,49 @@ export function modelMaterial({ spot, grid }, maps, kind, contacts) {
       totalEmissiveRadiance += uAccent * smoothstep(0.15, 0.7, texture2D(roughnessMap, vRoughnessMapUv).r) * uOn * 1.5; // the light strip${halo(spot)}` : ''}`,
   });
 }
-let contactMap;
+const baked = {}; // the spots around the controls, one picture for each model
+
+/** The Xbox Series X|S controller's plastic. All of its texture is drawn here. `kind` is what the part is. */
+export function plasticMaterial({ grid, spot, paint: colors }, kind, contacts) {
+  const front = kind === 'front', slot = kind.startsWith('ring-') && kind.slice(5), tiled = grid && front, m = { value: new THREE.Vector3() };
+  const [color, roughness] = colors[slot ? 'ring' : front ? 'shell' : kind === 'grips' || kind === 'rear' ? 'back' : kind];
+  if (front) baked.series ??= bake(contacts);
+  const material = detail(paint({ color, roughness }), {
+    // Beats lift the whole face toward the player, as one piece.
+    swell: front && 'transformed.z += min(softLight(position.xy).a, 1.0) * 0.05 * smoothstep(-0.9, 0.0, position.z);',
+    uniforms: { uSpot: m, ...front && { uFace: { value: baked.series } } },
+    declare: /* glsl */`
+      uniform sampler2D uFace; uniform vec3 uSpot; float open, soft; vec3 lit;
+      ${GRID}
+      float hash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+      float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+      // Detail that would be finer than a pixel fades out.
+      float fine(vec3 p, float size) { return 1.0 - smoothstep(0.25, 0.6, length(fwidth(p)) / size); }
+      // The fine grain of the front, and the raised dots where your hands go.
+      float grain(vec3 p) { return noise(flatten(p) * 26.0) * fine(p, 0.04); }
+      float dots(vec3 p, float size) { vec2 g = flatten(p) / size; g.x += 0.5 * mod(floor(g.y), 2.0); return smoothstep(0.42, 0.2, length(fract(g) - 0.5)) * fine(p, size); }
+      float box(vec2 p, vec2 size, float r) { vec2 q = abs(p) - size + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+      float door(vec3 p) { return smoothstep(0.035, 0.012, abs(box(p.xy - vec2(0.0, 0.45), vec2(2.35, 2.1), 0.35))) * step(p.z, -1.7); }
+      // The dots of the triggers and bumpers cover the part that fingers touch.
+      float touch(vec3 p) { return ${kind === 'trigger' ? 'smoothstep(0.62, 0.56, abs(abs(p.x) - 4.35)) * smoothstep(-2.2, -2.3, p.z)' : 'smoothstep(2.75, 2.85, abs(p.x)) * smoothstep(5.0, 4.9, abs(p.x))'}; }
+      // The diamond grip around the edge of a stick.
+      float rim(vec3 p) { float r = length(p.xy - uSpot.xy); return smoothstep(0.68, 0.73, r) * smoothstep(-0.42, -0.34, p.z - uSpot.z); }
+      float knurl(vec3 p) { vec2 q = p.xy - uSpot.xy; float a = atan(q.y, q.x) * 34.0, h = (length(q) * 1.2 - p.z) * 34.0; return pow(abs(sin(a + h) * sin(a - h)), 0.6); }`,
+    height: tiled ? 'tile(p, 0.07) * 0.018 * open * (1.0 - smoothstep(0.18, 0.4, soft))'
+      : front ? 'grain(p) * 0.0035' : kind === 'grips' ? 'dots(p, 0.075) * 0.012' : kind === 'rear' ? '-0.03 * door(p) + grain(p) * 0.003'
+      : kind === 'stick' ? '0.016 * knurl(p) * rim(p)' : kind === 'trigger' || kind === 'bumper' ? 'dots(p, 0.085) * 0.012 * touch(p)' : '0.0',
+    color: `${front ? `
+      vec2 face = p.z > -1.0 ? texture2D(uFace, vec2(p.x + 8.0, p.y + 6.4) / vec2(16.0, 12.8125)).rg : vec2(1.0);
+      soft = blurOf(p); open = face.r; diffuseColor.rgb *= face.g;
+      ${tiled ? 'diffuseColor.rgb *= mix(1.0, mix(0.42, 1.06, tile(p, soft)), open); lit = lightOf(ivec2(floor(p.xy / CELL))).rgb * 1.2 * tile(p, soft) * open;' : 'lit = softLight(p.xy).rgb * 0.55;'}
+      diffuseColor.rgb *= 1.0 - 0.8 * min(max(lit.r, max(lit.g, lit.b)), 1.0);` : ''}
+      ${kind === 'rear' ? 'diffuseColor.rgb *= 1.0 - 0.8 * door(p);' : kind === 'stick' ? 'diffuseColor.rgb *= mix(1.0, 0.66 + 0.45 * knurl(p), rim(p)) * mix(0.4, 1.0, smoothstep(-0.7, -0.3, p.z - uSpot.z));' : ''}`,
+    glow: slot ? `totalEmissiveRadiance += uAccent * uRing.${slot} * 0.9;` : front ? `totalEmissiveRadiance += lit;${halo(spot)}` : '',
+  });
+  material.userData.spot = m;
+  return material;
+}
 
 /** The clear plastic over the buttons: you see it in its edges and reflections. */
 export function clearMaterial() {

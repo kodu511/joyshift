@@ -1,14 +1,16 @@
-// Reads the triangles that sculpt.mjs made from body.js, and the DualSense that models/dualsense/convert.py made.
+// Reads the triangles that sculpt.mjs made from body.js, and the finished models that the scripts in models/ made.
 import * as THREE from 'three';
 
 export const SCALE = 3200; // positions are stored as whole numbers, this many to one unit
 
 const DUALSENSE = ['a', 'a-clear', 'b', 'b-clear', 'body', 'down', 'down-clear', 'home', 'lb', 'left', 'left-clear', 'ls', 'lt', 'menu',
   'rb', 'right', 'right-clear', 'rs', 'rt', 'touchpad', 'up', 'up-clear', 'view', 'x', 'x-clear', 'y', 'y-clear'];
+const SERIES = ['a', 'a-base', 'a-clear', 'b', 'b-base', 'b-clear', 'bridge', 'dpad', 'front', 'grips', 'home', 'inside', 'lb', 'ls', 'ls-ring', 'lt', 'menu',
+  'rb', 'rear', 'rs', 'rs-ring', 'rt', 'share', 'view', 'x', 'x-base', 'x-clear', 'y', 'y-base', 'y-clear'];
 
 const loaded = {};
 /** The shapes that a look needs. Looks with the same form share them. */
-export const loadShapes = ({ form }) => loaded[form] ??= form === 'dualsense' ? dualsense() : read(form, ['body', 'bumper', 'trigger', 'cross']);
+export const loadShapes = ({ form }) => loaded[form] ??= form === 'dualsense' ? dualsense() : read(form, form === 'series' ? SERIES : ['body', 'bumper', 'trigger', 'cross']);
 
 async function dualsense() {
   const loader = new THREE.TextureLoader();
