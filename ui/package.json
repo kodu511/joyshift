@@ -1,8 +1,9 @@
 {
   "name": "joyshift-ui",
   "private": true,
+  "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --minify --format=iife --outfile=dist/app.js && node copy.mjs"
+    "build": "esbuild src/main.js --bundle --minify --format=esm --outfile=dist/app.js && node copy.mjs && node sculpt.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/archivo": "^5.3.1",

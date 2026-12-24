@@ -1,8 +1,9 @@
 // The JoyShift window. Rust sends what the controller does; this shows it.
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { buildPad, SIGNAL } from './pad.js';
+import { light, studio } from './materials.js';
 import { fixedSteps } from './physics.js';
+import { loadShapes } from './shapes.js';
 
 const $ = id => document.getElementById(id);
 const send = message => window.ipc?.postMessage(JSON.stringify(message));
@@ -42,30 +43,47 @@ function describe(action) {
 
 // ---- Scene -----------------------------------------------------------------
 
-const renderer = new THREE.WebGLRenderer({ canvas: $('stage'), antialias: true, alpha: true, powerPreference: 'low-power' });
+const renderer = new THREE.WebGLRenderer({ canvas: $('stage'), antialias: true, powerPreference: 'low-power' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(28, 1, 1, 120);
-const generator = new THREE.PMREMGenerator(renderer);
-scene.environment = generator.fromScene(new RoomEnvironment(), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(24, 1, 1, 120);
+scene.environment = studio(renderer);
 
-const key = new THREE.DirectionalLight('#ffffff', 2.2);
-key.position.set(-7, 15, 13);
+// The backdrop: a gray studio wall, with a pool of light behind the controller.
+const wall = new THREE.ShaderMaterial({
+  depthTest: false, depthWrite: false, toneMapped: false,
+  uniforms: { uSize: { value: new THREE.Vector2(1, 1) }, uDim: { value: 0 } },
+  vertexShader: 'varying vec2 vAt; void main() { vAt = uv; gl_Position = vec4(position.xy, 1.0, 1.0); }',
+  fragmentShader: `varying vec2 vAt; uniform vec2 uSize; uniform float uDim;
+    void main() {
+      vec2 p = (vAt - vec2(0.5, 0.56)) * vec2(uSize.x / uSize.y, 1.15);
+      float pool = exp(-dot(p, p) * 2.6), low = smoothstep(0.36, 0.0, vAt.y);
+      float rest = mix(0.135, 0.40, pool) - low * 0.045, dark = mix(0.055, 0.155, pool) - low * 0.015;
+      float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      gl_FragColor = vec4(vec3(mix(rest, dark, uDim) + noise / 200.0), 1.0); // the noise hides color bands
+    }`,
+});
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), wall);
+backdrop.frustumCulled = false; backdrop.renderOrder = -10;
+scene.add(backdrop);
+
+const key = new THREE.DirectionalLight('#ffffff', 1.9);
+key.position.set(-7, 13, 17);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
-key.shadow.radius = 5;
-key.shadow.bias = -0.0006;
-key.shadow.normalBias = 0.05;
-Object.assign(key.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 50 });
-const rim = new THREE.DirectionalLight('#ffffff', 1.2);
-rim.position.set(9, 7, -10);
+key.shadow.radius = 4;
+key.shadow.bias = -0.0004;
+key.shadow.normalBias = 0.04;
+Object.assign(key.shadow.camera, { left: -10, right: 10, top: 9, bottom: -9, near: 5, far: 40 });
+const rim = new THREE.DirectionalLight('#ffffff', 1.6);
+rim.position.set(10, 6, -9);
 const heat = new THREE.PointLight(SIGNAL, 0, 40, 1.4); // glows under the controller while it rumbles
-heat.position.set(0, -6, 2);
+heat.position.set(0, -7, 1);
 scene.add(key, rim, heat);
 
-const FLOOR = -7;
+const FLOOR = -8.2;
 const shade = document.createElement('canvas'); shade.width = shade.height = 256;
 {
   const g = shade.getContext('2d'), soft = g.createRadialGradient(128, 128, 0, 128, 128, 128);
@@ -76,7 +94,7 @@ const floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicM
 floor.rotation.x = -Math.PI / 2; floor.position.y = FLOOR;
 scene.add(floor);
 
-const pad = buildPad();
+const pad = buildPad(await loadShapes());
 scene.add(pad.root);
 
 // Each strong beat sends a ring across the floor.
@@ -99,10 +117,12 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   // Leave room for the labels on both sides.
-  const distance = Math.max(33, 33 * 1.55 / camera.aspect);
-  camera.position.set(0, 7.5, distance);
-  camera.lookAt(0, -0.9, 0);
+  const distance = Math.max(40, 40 * 1.6 / camera.aspect);
+  camera.position.set(0, 7, distance);
+  camera.lookAt(0, -1.7, 0);
   camera.updateProjectionMatrix();
+  wall.uniforms.uSize.value.set(w, h);
+  wake();
   $('leads').setAttribute('viewBox', `0 0 ${w} ${h}`);
   placeLabels();
 }
@@ -140,25 +160,41 @@ function writeLabels() {
   placeLabels();
 }
 
+const point = new THREE.Vector3(), front = new THREE.Object3D();
+front.rotation.x = 0.05;
+/** Where a part appears on screen, for the controller itself or for one that faces the viewer. */
+function onScreen(name, from = pad.root) {
+  from.updateMatrixWorld();
+  from.localToWorld(point.copy(pad.parts[name].spot)).project(camera);
+  return [(point.x + 1) / 2 * innerWidth, (1 - point.y) / 2 * innerHeight];
+}
+const elbowOf = side => side === 'left' ? 232 : innerWidth - 232;
+
 function placeLabels() {
   for (const names of [LEFT, RIGHT]) {
-    const shown = names.filter(n => !labels[n].el.hidden);
+    const shown = names.filter(n => !labels[n].el.hidden), ends = Object.fromEntries(shown.map(n => [n, onScreen(n, front)]));
     const top = 118, bottom = innerHeight - 128, gap = Math.min(66, (bottom - top) / Math.max(1, shown.length - 1));
-    const start = (top + bottom) / 2 - gap * (shown.length - 1) / 2;
-    shown.forEach((n, i) => { labels[n].y = start + gap * i; labels[n].el.style.top = labels[n].y + 'px'; });
+    const start = (top + bottom) / 2 - gap * (shown.length - 1) / 2, y = i => start + gap * i;
+    const length = (n, i) => Math.hypot(ends[n][0] - elbowOf(labels[n].side), ends[n][1] - y(i));
+    // Swap pairs while that makes the lines shorter. The shortest set never crosses.
+    for (let better = true; better;) {
+      better = false;
+      for (let a = 0; a < shown.length; a++) for (let b = a + 1; b < shown.length; b++) {
+        if (length(shown[a], b) + length(shown[b], a) < length(shown[a], a) + length(shown[b], b) - 0.01) { [shown[a], shown[b]] = [shown[b], shown[a]]; better = true; }
+      }
+    }
+    shown.forEach((n, i) => { labels[n].y = y(i); labels[n].el.style.top = y(i) + 'px'; $('labels').append(labels[n].el); });
   }
   for (const l of Object.values(labels)) l.width = l.el.offsetWidth;
 }
 
-const point = new THREE.Vector3();
 function drawLeads() {
   if (!app.shifted && !app.editing) return;
   for (const [name, l] of Object.entries(labels)) {
     if (l.el.hidden) continue;
-    pad.root.localToWorld(point.copy(pad.parts[name].spot)).project(camera);
-    const x = (point.x + 1) / 2 * innerWidth, y = (1 - point.y) / 2 * innerHeight;
+    const [x, y] = onScreen(name);
     const from = l.side === 'left' ? 32 + l.width + 12 : innerWidth - 32 - l.width - 12;
-    const elbow = l.side === 'left' ? Math.max(from + 10, 232) : Math.min(from - 10, innerWidth - 232);
+    const elbow = l.side === 'left' ? Math.max(from + 10, elbowOf('left')) : Math.min(from - 10, elbowOf('right'));
     l.path.setAttribute('d', `M${from} ${l.y}H${elbow}L${x.toFixed(1)} ${y.toFixed(1)}`);
     l.dot.setAttribute('cx', x.toFixed(1)); l.dot.setAttribute('cy', y.toFixed(1));
     l.lead.classList.toggle('live', pad.parts[name].glow > 0.3);
@@ -183,6 +219,8 @@ function writeReadout(action) {
     : `Hold ${hold} to control your PC.`;
 }
 function refresh() {
+  wake();
+  pad.state.straight = app.shifted || app.editing;
   body.classList.toggle('shifted', app.shifted);
   body.classList.toggle('editing', app.editing);
   $('edit').textContent = app.editing ? 'Done' : 'Change buttons';
@@ -272,45 +310,70 @@ const receive = {
   motors(m) { pad.state.motors = [m.low, m.high]; },
   turn(m) { pad.state.turn = m.angles; },
 };
-window.joyshift = message => receive[message.type]?.(message);
+window.joyshift = message => { receive[message.type]?.(message); wake(); };
 
 // ---- Turning it by hand ----------------------------------------------------
 
 let grab = null;
 $('stage').addEventListener('pointerdown', e => { grab = [e.clientX, e.clientY]; $('stage').setPointerCapture(e.pointerId); });
 $('stage').addEventListener('pointermove', e => {
-  if (grab) pad.state.drag = [(e.clientX - grab[0]) * 0.008, THREE.MathUtils.clamp((e.clientY - grab[1]) * 0.006, -1.3, 1.1)];
+  if (!grab) return;
+  wake();
+  pad.state.drag = [(e.clientX - grab[0]) * 0.008, THREE.MathUtils.clamp((e.clientY - grab[1]) * 0.006, -1.3, 1.1)];
 });
-for (const type of ['pointerup', 'pointercancel']) $('stage').addEventListener(type, () => { grab = pad.state.drag = null; });
+for (const type of ['pointerup', 'pointercancel']) $('stage').addEventListener(type, () => { grab = pad.state.drag = null; wake(); });
 
 // ---- Frames ----------------------------------------------------------------
 
-let clock = 0, before = performance.now(), dim = 0;
-const run = fixedSteps(dt => { clock += dt; pad.step(dt, clock, calm.matches); });
+// Drawing costs battery. It runs at 60 frames a second while something happens,
+// slows down while the controller only floats, and stops when nobody touches it.
+const LIVELY = 1000 / 60, FLOATING = 1000 / 30, FLOAT_FOR = 20000;
+let clock = 0, before = 0, due = 0, dim = 0, float = 0, touched = 0, drawing = false;
+function wake() {
+  touched = performance.now();
+  if (!drawing) { drawing = true; before = touched; due = 0; requestAnimationFrame(frame); }
+}
+const run = fixedSteps(dt => { clock += dt; pad.step(dt, clock, float); });
+
 function frame(now) {
-  const dt = Math.min((now - before) / 1000, 0.1); before = now;
+  if (now < due - 2) return requestAnimationFrame(frame);
+  const dt = Math.min(Math.max(now - before, 0) / 1000, 0.1); before = now;
+  const idle = now - touched, resting = idle > FLOAT_FOR;
+  float += ((pad.state.connected && !resting && !calm.matches ? 1 : 0) - float) * (1 - Math.exp(-dt * 1.5));
+  if (float < 0.002 && (resting || calm.matches)) float = 0;
   run(dt);
   pad.draw(dt);
+
   const [low, high] = pad.state.motors;
   if (low > 0.45 && low > lastLow + 0.15) ripple(low, clock);
   lastLow = low;
+  let rippling = false;
   for (const r of ripples) {
-    const u = r.userData; u.age += dt;
+    const u = r.userData; u.age += dt; rippling ||= u.age < 0.9;
     r.scale.setScalar(2.5 + u.age * 17);
     r.material.opacity = Math.max(0, 1 - u.age / 0.9) * 0.75 * (u.strength ?? 0);
   }
-  heat.intensity += (Math.max(low, high * 0.6) * 120 - heat.intensity) * (1 - Math.exp(-dt * 18));
-  dim += ((app.shifted ? 1 : 0) - dim) * (1 - Math.exp(-dt * 9));
-  key.intensity = 2.2 - 1.3 * dim; rim.intensity = 1.2 + 2.6 * dim;
-  scene.environmentIntensity = 0.75 - 0.4 * dim;
+  heat.intensity += (Math.max(low, high * 0.6) * 90 - heat.intensity) * (1 - Math.exp(-dt * 18));
+  const wantDim = app.shifted ? 1 : 0;
+  dim += (wantDim - dim) * (1 - Math.exp(-dt * 9));
+  wall.uniforms.uDim.value = dim;
+  key.intensity = 1.75 - 0.65 * dim; rim.intensity = 1.6 + 1.6 * dim;
+  scene.environmentIntensity = 0.6 - 0.08 * dim;
+  light.time.value = clock;
+  const glow = pad.state.connected ? 1 + 0.2 * dim + low * 1.1 : 0;
+  light.ring.value += (glow - light.ring.value) * (1 - Math.exp(-dt * (glow > light.ring.value ? 30 : 6)));
   // The shadow tightens as the controller sinks and slides with it.
   const lift = pad.pose.y.value;
-  floor.scale.set(21 + lift * 1.2, 9 + lift * 0.6, 1);
+  floor.scale.set(22 + lift * 1.2, 7 + lift * 0.5, 1);
   floor.position.x = pad.pose.x.value;
-  floor.material.opacity = THREE.MathUtils.clamp(0.5 - lift * 0.07 + 0.2 * dim, 0, 1);
+  floor.material.opacity = THREE.MathUtils.clamp(0.62 - lift * 0.07 + 0.1 * dim, 0, 1);
   if (app.actionUntil && now > app.actionUntil) writeReadout();
   renderer.render(scene, camera);
   drawLeads();
+
+  const settled = Math.abs(dim - wantDim) < 0.003 && Math.abs(light.ring.value - glow) < 0.004 && heat.intensity < 0.05 && !rippling && !app.actionUntil;
+  if (settled && float === 0 && pad.still()) { drawing = false; return; }
+  due = now + (settled && idle > 1500 ? FLOATING : LIVELY);
   requestAnimationFrame(frame);
 }
 
@@ -318,6 +381,5 @@ document.fonts.load('700 78px "Archivo Variable"').finally(() => {
   pad.setKind('xbox');
   resize(); addEventListener('resize', resize);
   refresh();
-  requestAnimationFrame(frame);
   send({ type: 'ready' });
 });

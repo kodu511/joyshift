@@ -43,7 +43,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
-- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `body.js` sculpts its shape from formulas, so there is no model file. `ui/dist/` is the built page, which goes into the program.
+- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `body.js` sculpts its shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
 
 After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 
