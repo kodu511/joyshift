@@ -107,11 +107,13 @@ let wanted = LOOKS.find(l => l.id === recall('look')) ?? LOOKS.find(l => l.id ==
 let pad = await build(wanted), leaving = null;
 scene.add(pad.root);
 
+function nameLook({ name, credit = '' }) { $('look-name').textContent = name; $('credit').textContent = credit; }
+
 async function changeLook(look) {
   const from = Math.sign(LOOKS.indexOf(look) - LOOKS.indexOf(pad.look));
   wanted = look;
   remember('look', look.id);
-  $('look-name').textContent = look.name;
+  nameLook(look);
   const next = await build(look);
   next.setKind(app.kind);
   await renderer.compileAsync(next.root, camera, scene);
@@ -310,7 +312,7 @@ $('looks').append(...LOOKS.map(look => {
   svg.append(path);
   return svg;
 }));
-$('look-name').textContent = wanted.name;
+nameLook(wanted);
 new Slider($('looks'), { stops: LOOKS.length, value: LOOKS.indexOf(wanted), calm, text: i => LOOKS[i].name, change: i => changeLook(LOOKS[i]) });
 const savedColor = Number(recall('color') ?? 0.42);
 new Slider($('color'), {

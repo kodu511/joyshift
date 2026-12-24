@@ -34,7 +34,7 @@ export const FORMS = {
 
 /** The Xbox One shape: grid all over, a dark back and a glossy black top panel. */
 const xbox = (id, name, color, back) => ({
-  ...FORMS.xbox, id, name, form: 'xbox',
+  ...FORMS.xbox, id, name, form: 'xbox', grid: true,
   paint: {
     shell: [color, 0.5], button: ['#26272a', 0.3], buttonMark: '#f4f4f4', small: ['#2a2b2e', 0.4], smallMark: '#c9cacc',
     home: ['#c9cbcf', 0.36], homeMark: '#3a3b3e', stick: '#2b2c2f', cross: ['#4a4b50', 0.32], bumper: ['#121315', 0.17], trigger: ['#121315', 0.17], ring: '#1b1c1e',
@@ -51,10 +51,24 @@ const xbox = (id, name, color, back) => ({
   },
 });
 
+/** The real thing, from a finished model. It sits in models/dualsense/, and dualsense.js puts it together. */
+const dualsense = (id, name, color, grid) => ({
+  id, name, grid, form: 'dualsense', credit: 'Model by Chizuko V, CC BY 4.0',
+  half: [
+    [0, 3.5], [1.4, 3.45], [2.6, 3.37], [3.63, 3.65], [4.55, 3.55], [5.6, 3.23], [6, 2.66], [6.44, 1.92], [6.99, 0.28], [7.35, -1.53],
+    [7.44, -3.61], [7.32, -4.73], [6.9, -5.76], [5.78, -6.15], [5.03, -5.7], [4.28, -4.13], [3.63, -3.1], [2.8, -2.72], [1.4, -2.7], [0, -2.7],
+  ],
+  spot: { leftStick: [-2.28, -1.15], rightStick: [2.28, -1.15], dpad: [-4.63, 0.83] },
+  tips: [-6.2, -4.7],
+  paint: { shell: [color] }, // for the icon
+});
+
 /** Parts without a color light up in the wave color. Each paint is a color and how rough it is. */
 export const LOOKS = [
   xbox('light', 'Light grid', '#8b8d91', '0.055, 0.056, 0.06'),
   xbox('dark', 'Dark grid', '#626468', '0.035, 0.036, 0.039'),
+  dualsense('dualsense', 'DualSense', '#eeeff1', false),
+  dualsense('dualsense-grid', 'DualSense grid', '#7d7f83', true),
 ];
 
 export const WELL = 1.27; // radius of the hollow under a stick

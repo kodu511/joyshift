@@ -103,6 +103,10 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/dist/app.js")),
         "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../ui/dist/app.css")),
         "/xbox.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/xbox.bin")),
+        "/dualsense.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/dualsense.bin")),
+        "/dualsense-color.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-color.webp")),
+        "/dualsense-normal.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-normal.webp")),
+        "/dualsense-finish.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-finish.webp")),
         "/archivo.woff2" => ("font/woff2", include_bytes!("../../ui/dist/archivo.woff2")),
         _ => return None,
     })

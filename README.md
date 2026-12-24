@@ -4,7 +4,7 @@ Hold one controller button and use the others to control the PC. Written in Rust
 
 ## Use it
 
-1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid or dark grid) and the color of the waves.
+1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense or DualSense grid) and the color of the waves.
 2. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |
@@ -43,10 +43,15 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
-- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `looks.js` lists the controllers to choose from; a new shape also needs its `.bin` file in `src/win/window.rs`. `body.js` sculpts the shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
+- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `looks.js` lists the controllers to choose from; a new shape also needs its files in `src/win/window.rs`. `body.js` sculpts the Xbox shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
+- `ui/models/dualsense/` has the DualSense model, and the script that cut it into moving parts.
 
 After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 
 `cargo test` runs the tests. `cargo build --release` builds the program. On Windows that needs Rust, CMake and the Visual Studio C++ build tools, because SDL3 is built from source. The released file was built on Linux with `--target x86_64-pc-windows-gnu`. Building on Windows itself has not been tried yet.
 
 `cargo run --features simulate` plugs in a simulated controller that plays fixed presses and logs its motors. It listens to the recording device instead of the speakers, because Wine cannot listen to speakers. `joyshift-log.txt`, next to the program, records what each press did.
+
+## Credits
+
+The DualSense is based on ["Dualsense"](https://sketchfab.com/3d-models/dualsense-98bcc300aba0450a83f7a044f616b544) by [Chizuko V](https://sketchfab.com/chizuk0), licensed under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). It was cut into moving parts and recolored. DualSense and PlayStation are trademarks of Sony, which has nothing to do with JoyShift.

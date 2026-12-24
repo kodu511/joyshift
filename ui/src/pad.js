@@ -1,6 +1,7 @@
 // The 3D controller: its parts, and how they move.
 import * as THREE from 'three';
 import { sculpt } from './body.js';
+import { dualsense } from './dualsense.js';
 import { WELL } from './looks.js';
 import { light, ringMaterial, satin, shellMaterial, silver, stickMaterial, wave } from './materials.js';
 import { Spring } from './physics.js';
@@ -62,13 +63,9 @@ const ICONS = {
   home: g => { g.lineWidth = 13; line([32, 66], [64, 36], [96, 66])(g); line([32, 96], [64, 66], [96, 96])(g); },
 };
 
-/** Builds one of the LOOKS. */
-export function buildPad(look, shapes) {
+/** Adds the parts that body.js sculpted to a controller. `kit` comes from buildPad. */
+function sculpted(look, shapes, { root, shadowed, parts, add }) {
   const { spot: SPOT, paint } = look, { faceHeight, faceTilt } = sculpt(look);
-  const root = new THREE.Group();
-  const shadowed = (geometry, material, parent = root) => {
-    const m = new THREE.Mesh(geometry, material); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
-  };
   const offsets = { a: [0, -1.08], b: [1.08, 0], x: [-1.08, 0], y: [0, 1.08] };
   shadowed(shapes.body, shellMaterial(look, [
     ...Object.values(offsets).map(([x, y]) => [SPOT.face[0] + x, SPOT.face[1] + y, BUTTON]),
@@ -76,9 +73,6 @@ export function buildPad(look, shapes) {
     [...SPOT.dpad, look.dish, 0.3],
   ]));
 
-  /** Every input: where its label points, how it moves, and what lights up. */
-  const parts = {};
-  const add = (name, part) => { parts[name] = { press: new Spring(1100, 21), glow: 0, down: false, lit: [], ...part }; };
   /** A holder on the face that lies flat against its curve. */
   const seat = (spot, lift = 0, lean = 1) => {
     const g = new THREE.Group(), [x, y] = spot, tilt = faceTilt(spot, 0.5).map(a => a * lean);
@@ -150,6 +144,18 @@ export function buildPad(look, shapes) {
     const t = shadowed(sided(shapes.trigger), satin(paint.trigger), g); t.receiveShadow = false; t.position.set(-pivot[0], -pivot[1], -pivot[2]);
     add(trigger, { spot: labelSpot(look.labels.trigger), lit: [t], analog: true, move: v => { g.rotation.x = 0.3 * v; } });
   }
+}
+
+/** Builds one of the LOOKS. */
+export function buildPad(look, shapes) {
+  const root = new THREE.Group();
+  const shadowed = (geometry, material, parent = root) => {
+    const m = new THREE.Mesh(geometry, material); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
+  };
+  /** Every input: where its label points, how it moves, and what lights up. */
+  const parts = {};
+  const add = (name, part) => { parts[name] = { press: new Spring(1100, 21), glow: 0, down: false, lit: [], ...part }; };
+  (look.form === 'dualsense' ? dualsense : sculpted)(look, shapes, { root, shadowed, parts, add, lead: LEAD });
 
   // The whole controller hangs on springs.
   const pose = {
@@ -179,12 +185,13 @@ export function buildPad(look, shapes) {
     },
 
     setKind(kind) {
-      const shapes = kind === 'playstation';
+      const shapes = kind === 'playstation' || look.form === 'dualsense';
       for (const name of ['a', 'b', 'x', 'y']) {
+        parts[name].color = (shapes ? PLAYSTATION : FACE)[name];
+        if (!parts[name].mark) continue; // the symbol is part of the model
         const m = parts[name].mark.material; m.map?.dispose();
         m.map = symbol(shapes ? SHAPES[name] : letter(kind === 'nintendo' ? NINTENDO[name] : name.toUpperCase()));
         m.needsUpdate = true;
-        parts[name].color = (shapes ? PLAYSTATION : FACE)[name];
       }
     },
 
@@ -273,6 +280,7 @@ export function buildPad(look, shapes) {
       light.ring.value.set(reach(parts.ls.tilt), reach(parts.rs.tilt));
       const m = light.meter, follow = (now, want) => now + (want - now) * (1 - Math.exp(-dt * (want > now ? 45 : 9)));
       m.set(follow(m.x, state.motors[0]), follow(m.y, state.motors[1]));
+      light.grid = look.grid;
       light.on.value += (state.connected - light.on.value) * (1 - Math.exp(-dt * 6));
     },
 
