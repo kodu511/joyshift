@@ -5,20 +5,24 @@ use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 /// How strongly each motor should run, from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motors {
-    /// The heavy motor, for bass.
+    /// The heavy motor: bass drums as punches, bass notes as a softer hum.
     pub low: f32,
-    /// The light motor, for the start of a beat.
+    /// The light motor: the snap of drums and cymbals.
     pub high: f32,
 }
 
 /// Bass drums and low bass notes sit below this. Most speech sits above it.
 const BASS_HZ: f32 = 75.0;
+/// Snares, claps and cymbals are strong above this.
+const TREBLE_HZ: f32 = 2500.0;
 /// Sound quieter than this counts as silence.
 const SILENCE: f32 = 0.002;
 /// Share of the overall loudness that bass must reach before the motors start.
-const START: f32 = 0.12;
-/// Share at which the motors run at full strength.
-const FULL: f32 = 0.55;
+const START: f32 = 0.15;
+/// How strongly a held bass note runs, compared with a drum hit.
+const HUM: f32 = 0.42;
+/// The light motor only joins in this many seconds after a drum hit, so the sharp sounds in speech do nothing.
+const IN_MUSIC: f32 = 2.0;
 /// Motors do not turn at all below about this strength.
 const WEAKEST: f32 = 0.12;
 
@@ -77,47 +81,125 @@ impl Follower {
     }
 }
 
-pub struct Bass {
-    filters: [LowPass; 2],
-    /// The bass right now.
+/// Finds sudden rises in a level. Each gives one hit, which holds for a moment so
+/// that the motor can get up to speed, then fades quickly so that the next one stands out.
+struct Hits {
     now: Follower,
-    /// The bass over the last moments, so a steady hum fades and beats stand out.
     usual: Follower,
+    /// The loudest lately, so that hits feel the same in quiet and loud parts.
+    loudest: Follower,
+    /// How far `now` must rise above `usual`.
+    jump: f32,
+    hold: f32,
+    fade: f32,
+    /// Seconds before another hit can start.
+    gap: f32,
+    /// Seconds since the last hit started.
+    since: f32,
+    ready: bool,
+    strength: f32,
+    step: f32,
+}
+
+impl Hits {
+    /// Takes one sample without its sign. Returns true when a hit starts.
+    fn run(&mut self, x: f32, allowed: bool) -> bool {
+        self.now.run(x);
+        self.usual.run(x);
+        self.loudest.run(self.now.level);
+        self.since += self.step;
+        let (now, usual, loudest) = (self.now.level, self.usual.level, self.loudest.level);
+        self.ready |= now < usual * 1.15;
+        let starts = allowed
+            && self.ready
+            && self.since > self.gap
+            && now > usual * self.jump
+            && now > loudest * 0.3;
+        if starts {
+            self.since = 0.0;
+            self.ready = false;
+            self.strength = 0.0;
+        }
+        if self.since < self.hold {
+            // The hit is still growing.
+            self.strength = self.strength.max(now / loudest);
+        }
+        starts
+    }
+
+    fn level(&self) -> f32 {
+        // Differences in loudness are hard to feel, so weaker hits are lifted a little.
+        self.strength.sqrt() * (-(self.since - self.hold).max(0.0) / self.fade).exp()
+    }
+}
+
+pub struct Bass {
+    bass: [LowPass; 2],
+    treble: [LowPass; 2],
+    drums: Hits,
+    snaps: Hits,
     /// The loudness of everything, so quiet playback feels the same as loud.
     overall: Follower,
 }
 
 impl Bass {
     pub fn new(rate: f32) -> Self {
+        let hits = |now: [f32; 2], usual: [f32; 2], jump, [hold, fade, gap]: [f32; 3]| Hits {
+            now: Follower::new(now[0], now[1], rate),
+            usual: Follower::new(usual[0], usual[1], rate),
+            loudest: Follower::new(0.002, 5.0, rate),
+            jump,
+            hold,
+            fade,
+            gap,
+            since: f32::MAX,
+            ready: true,
+            strength: 0.0,
+            step: 1.0 / rate,
+        };
         Self {
-            filters: [LowPass::new(BASS_HZ, rate), LowPass::new(BASS_HZ, rate)],
-            now: Follower::new(0.004, 0.07, rate),
-            usual: Follower::new(0.4, 0.4, rate),
-            overall: Follower::new(0.02, 3.0, rate),
+            bass: [LowPass::new(BASS_HZ, rate), LowPass::new(BASS_HZ, rate)],
+            treble: [LowPass::new(TREBLE_HZ, rate), LowPass::new(TREBLE_HZ, rate)],
+            drums: hits([0.004, 0.05], [0.09, 0.14], 1.35, [0.055, 0.06, 0.12]),
+            snaps: hits([0.001, 0.02], [0.05, 0.1], 2.0, [0.03, 0.025, 0.08]),
+            overall: Follower::new(0.005, 3.0, rate),
         }
     }
 
     /// Takes the next mono samples and returns the strength at their end.
     pub fn feed(&mut self, samples: impl Iterator<Item = f32>) -> Motors {
         for x in samples {
-            let bass = self.filters.iter_mut().fold(x, |x, f| f.run(x)).abs();
-            self.now.run(bass);
-            self.usual.run(bass);
             self.overall.run(x.abs());
+            let bass = self.bass.iter_mut().fold(x, |x, f| f.run(x)).abs();
+            let treble = self.treble.iter_mut().fold(x, |x, f| x - f.run(x)).abs();
+            let loud = self.overall.level > SILENCE;
+            let bassy = self.drums.now.level > self.overall.level * START;
+            self.drums.run(bass, loud && bassy);
+            self.snaps.run(treble, loud && self.drums.since < IN_MUSIC);
         }
         if self.overall.level < SILENCE {
             return Motors::default();
         }
-        let share = |level: f32| (level / self.overall.level - START) / (FULL - START);
+        let held = self.drums.usual.level;
+        let hum = if held > self.overall.level * START {
+            HUM * held / self.drums.loudest.level
+        } else {
+            0.0
+        };
         Motors {
-            low: motor(share(self.now.level - 0.4 * self.usual.level)),
-            high: motor(share(self.now.level - 1.6 * self.usual.level) * 0.6),
+            low: motor(self.drums.level().max(hum)),
+            // A drum hit also taps the light motor, which starts faster than the heavy one.
+            high: motor((0.8 * self.snaps.level()).max(if self.drums.since < 0.035 {
+                0.6 * self.drums.level()
+            } else {
+                0.0
+            })),
         }
     }
 }
 
 fn motor(strength: f32) -> f32 {
-    if strength <= 0.0 {
+    if strength < 0.04 {
         0.0
     } else {
         WEAKEST + (1.0 - WEAKEST) * strength.min(1.0)
@@ -169,6 +251,68 @@ mod tests {
         assert!(gaps.iter().all(|&s| s < 0.2), "gaps {gaps:?}");
         let punch = around_beats(&motors, 0.0, 0.1, |m| m.high);
         assert!(punch.iter().all(|&s| s > 0.2), "punch {punch:?}");
+    }
+
+    /// Noise that fades within a few hundredths of a second, between the beats.
+    fn snare(t: f32) -> f32 {
+        let t = (t + 0.25) % 0.5;
+        0.4 * (-t * 40.0).exp() * hiss(t)
+    }
+
+    fn hiss(t: f32) -> f32 {
+        ((t * RATE).round() * 12.9898).sin() * 43758.547 % 1.0
+    }
+
+    #[test]
+    fn drum_hits_stand_out_from_a_held_bass_note() {
+        let motors = play(5.0, |t| kick(t) + 0.15 * (TAU * 45.0 * t).sin());
+        let hits = around_beats(&motors, 0.0, 0.1, |m| m.low);
+        let between = around_beats(&motors, 0.35, 0.45, |m| m.low);
+        assert!(hits.iter().all(|&s| s > 0.8), "hits {hits:?}");
+        assert!(between.iter().all(|&s| s > 0.0 && s < 0.5), "between {between:?}");
+    }
+
+    #[test]
+    fn a_held_bass_note_hums_softly() {
+        let motors = play(4.0, |t| 0.4 * (TAU * 50.0 * t).sin());
+        assert!(motors[100..].iter().all(|m| m.low > 0.2 && m.low < 0.7 && m.high == 0.0));
+    }
+
+    #[test]
+    fn snares_tap_the_light_motor_only() {
+        let motors = play(5.0, |t| kick(t) + snare(t));
+        let taps = around_beats(&motors, 0.25, 0.33, |m| m.high);
+        let heavy = around_beats(&motors, 0.27, 0.33, |m| m.low);
+        assert!(taps.iter().all(|&s| s > 0.4), "taps {taps:?}");
+        assert!(heavy.iter().all(|&s| s < 0.45), "heavy {heavy:?}");
+    }
+
+    #[test]
+    fn sharp_sounds_in_speech_do_nothing() {
+        let motors = play(4.0, |t| voice(t) + snare(t));
+        assert!(motors[20..].iter().all(|m| m.high == 0.0));
+    }
+
+    /// Prints what a song-like loop does to the motors: cargo test shape -- --ignored --nocapture
+    #[test]
+    #[ignore = "for looking at, not a check"]
+    fn shape() {
+        let song = |t: f32| kick(t) + snare(t) + 0.2 * voice(t) + 0.12 * (TAU * 49.0 * t).sin();
+        for m in &play(3.0, song)[200..260] {
+            let bar = |v: f32| "#".repeat((v * 30.0) as usize);
+            println!("{:30} | {}", bar(m.low), bar(m.high));
+        }
+    }
+
+    #[test]
+    fn fast_beats_stay_separate() {
+        // Four hits a second, as in fast dance music.
+        let motors = play(5.0, |t| 0.7 * (-(t % 0.25) * 18.0).exp() * (TAU * 55.0 * (t % 0.25)).sin());
+        for beat in motors[100..].chunks_exact(25) {
+            let most = beat.iter().map(|m| m.low).fold(0.0, f32::max);
+            let least = beat.iter().map(|m| m.low).fold(1.0, f32::min);
+            assert!(most > 0.8 && least < 0.4, "{most} {least}");
+        }
     }
 
     #[test]

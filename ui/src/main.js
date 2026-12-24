@@ -1,7 +1,7 @@
 // The JoyShift window. Rust sends what the controller does; this shows it.
 import * as THREE from 'three';
-import { buildPad, SIGNAL } from './pad.js';
-import { light, studio } from './materials.js';
+import { buildPad } from './pad.js';
+import { light, stepWaves, studio } from './materials.js';
 import { fixedSteps } from './physics.js';
 import { loadShapes } from './shapes.js';
 
@@ -79,11 +79,9 @@ key.shadow.normalBias = 0.04;
 Object.assign(key.shadow.camera, { left: -10, right: 10, top: 9, bottom: -9, near: 5, far: 40 });
 const rim = new THREE.DirectionalLight('#ffffff', 1.6);
 rim.position.set(10, 6, -9);
-const heat = new THREE.PointLight(SIGNAL, 0, 40, 1.4); // glows under the controller while it rumbles
-heat.position.set(0, -7, 1);
-scene.add(key, rim, heat);
+scene.add(key, rim);
 
-const FLOOR = -8.2;
+const FLOOR = -7.4;
 const shade = document.createElement('canvas'); shade.width = shade.height = 256;
 {
   const g = shade.getContext('2d'), soft = g.createRadialGradient(128, 128, 0, 128, 128, 128);
@@ -97,19 +95,32 @@ scene.add(floor);
 const pad = buildPad(await loadShapes());
 scene.add(pad.root);
 
-// Each strong beat sends a ring across the floor.
-const ripples = Array.from({ length: 6 }, () => {
-  const m = new THREE.Mesh(new THREE.RingGeometry(0.975, 1, 128), new THREE.MeshBasicMaterial({ color: SIGNAL, transparent: true, opacity: 0, toneMapped: false, depthWrite: false }));
-  m.rotation.x = -Math.PI / 2; m.position.y = FLOOR + 0.02; m.userData.age = 9; scene.add(m);
-  return m;
+// The floor is a grid of dots. Beats roll across it as waves.
+const dots = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, toneMapped: false,
+  uniforms: { uWaves: light.waves, uDim: wall.uniforms.uDim, uLevel: { value: 0 } },
+  vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `varying vec2 vAt; uniform vec4 uWaves[8]; uniform float uDim, uLevel;
+    void main() {
+      vec2 cell = floor(vAt / 0.9) + 0.5, at = cell * 0.9;
+      float wave = 0.0;
+      for (int i = 0; i < 8; i++) {
+        vec4 w = uWaves[i];
+        if (w.w <= 0.0) continue;
+        float far = length(at - vec2(w.x, 0.0)) - w.z * 22.0;
+        wave += w.w * (far > 0.0 ? exp(-far * far * 0.6) : exp(far * 0.45)) * exp(-w.z * 2.4);
+      }
+      vec2 d = (vAt - at) / 0.9, soft = fwidth(vAt) / 0.9;
+      float size = 0.07 + 0.16 * min(wave, 1.0);
+      vec2 edge = 1.0 - smoothstep(vec2(size) - soft * 0.5, vec2(size) + soft * 0.5, abs(d));
+      float away = exp(-dot(vAt * vec2(0.055, 0.085), vAt * vec2(0.055, 0.085)));
+      float spread = min(1.0, size * 2.0 / max(soft.x, soft.y)); // dots smaller than a pixel fade
+      gl_FragColor = vec4(vec3(1.0), smoothstep(-7.0, -0.5, vAt.y) * edge.x * edge.y * spread * away * min(1.0, 0.13 + wave * 0.9 + uLevel * 0.25));
+    }`,
 });
-let nextRipple = 0, lastLow = 0, lastRipple = 0;
-function ripple(strength, time) {
-  if (time - lastRipple < 0.12) return;
-  lastRipple = time;
-  const r = ripples[nextRipple++ % ripples.length];
-  Object.assign(r.userData, { age: 0, strength });
-}
+const field = new THREE.Mesh(new THREE.PlaneGeometry(90, 50), dots);
+field.rotation.x = -Math.PI / 2; field.position.y = FLOOR + 0.02;
+scene.add(field);
 
 function resize() {
   const w = innerWidth, h = innerHeight;
@@ -117,7 +128,7 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   // Leave room for the labels on both sides.
-  const distance = Math.max(40, 40 * 1.6 / camera.aspect);
+  const distance = Math.max(37, 37 * 1.6 / camera.aspect);
   camera.position.set(0, 7, distance);
   camera.lookAt(0, -1.7, 0);
   camera.updateProjectionMatrix();
@@ -291,6 +302,7 @@ $('editor').addEventListener('submit', e => {
 // ---- Messages from Rust ----------------------------------------------------
 
 const ORDER = ['a', 'b', 'x', 'y', 'lb', 'rb', 'up', 'down', 'left', 'right', 'view', 'menu', 'home', 'ls', 'rs'];
+let rise = 0, lastBeat = -1, lastTick = -1;
 const receive = {
   config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeLabels(); closeEditor(); refresh(); },
   rejected(m) { $('editor-error').textContent = m.error; },
@@ -307,7 +319,15 @@ const receive = {
   },
   shift(m) { app.shifted = m.on; app.actionUntil = 0; writeLabels(); refresh(); },
   action(m) { writeReadout(m.action); },
-  motors(m) { pad.state.motors = [m.low, m.high]; },
+  motors(m) {
+    // The motors rise steeply at the start of a beat, then fade.
+    // Beats are found as if at full strength, so that a gentle setting still shows them.
+    const full = 100 / Math.max(10, app.config?.vibration.strength ?? 100), low = pad.state.motors[0] * full, high = pad.state.motors[1] * full;
+    const size = (0.55 + 0.45 / full) * (calm.matches ? 0.3 : 1), nowLow = Math.min(1, m.low * full), nowHigh = Math.min(1, m.high * full);
+    if (nowLow > low + 0.12) { rise += nowLow - low; if (rise > 0.18 && clock - lastBeat > 0.09) { pad.beat(nowLow * size); lastBeat = clock; } } else rise = 0;
+    if (nowHigh > high + 0.15 && clock - lastTick > 0.06 && clock - lastBeat > 0.05) { pad.tick(nowHigh * size); lastTick = clock; }
+    pad.state.motors = [m.low, m.high];
+  },
   turn(m) { pad.state.turn = m.angles; },
 };
 window.joyshift = message => { receive[message.type]?.(message); wake(); };
@@ -345,23 +365,13 @@ function frame(now) {
   pad.draw(dt);
 
   const [low, high] = pad.state.motors;
-  if (low > 0.45 && low > lastLow + 0.15) ripple(low, clock);
-  lastLow = low;
-  let rippling = false;
-  for (const r of ripples) {
-    const u = r.userData; u.age += dt; rippling ||= u.age < 0.9;
-    r.scale.setScalar(2.5 + u.age * 17);
-    r.material.opacity = Math.max(0, 1 - u.age / 0.9) * 0.75 * (u.strength ?? 0);
-  }
-  heat.intensity += (Math.max(low, high * 0.6) * 90 - heat.intensity) * (1 - Math.exp(-dt * 18));
+  dots.uniforms.uLevel.value += (low - dots.uniforms.uLevel.value) * (1 - Math.exp(-dt * 14));
+  const rippling = stepWaves(dt);
   const wantDim = app.shifted ? 1 : 0;
   dim += (wantDim - dim) * (1 - Math.exp(-dt * 9));
   wall.uniforms.uDim.value = dim;
   key.intensity = 1.75 - 0.65 * dim; rim.intensity = 1.6 + 1.6 * dim;
   scene.environmentIntensity = 0.6 - 0.08 * dim;
-  light.time.value = clock;
-  const glow = pad.state.connected ? 1 + 0.2 * dim + low * 1.1 : 0;
-  light.ring.value += (glow - light.ring.value) * (1 - Math.exp(-dt * (glow > light.ring.value ? 30 : 6)));
   // The shadow tightens as the controller sinks and slides with it.
   const lift = pad.pose.y.value;
   floor.scale.set(22 + lift * 1.2, 7 + lift * 0.5, 1);
@@ -371,8 +381,9 @@ function frame(now) {
   renderer.render(scene, camera);
   drawLeads();
 
-  const settled = Math.abs(dim - wantDim) < 0.003 && Math.abs(light.ring.value - glow) < 0.004 && heat.intensity < 0.05 && !rippling && !app.actionUntil;
-  if (settled && float === 0 && pad.still()) { drawing = false; return; }
+  const settled = Math.abs(dim - wantDim) < 0.003 && !rippling && !app.actionUntil;
+  // Wait a moment first: right after waking, nothing has had time to start moving.
+  if (settled && idle > 1000 && float === 0 && pad.still()) { drawing = false; return; }
   due = now + (settled && idle > 1500 ? FLOATING : LIVELY);
   requestAnimationFrame(frame);
 }

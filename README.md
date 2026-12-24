@@ -25,7 +25,7 @@ The remote ignores the controller while a full-screen program is in front, unles
 
 ## Feel the music
 
-Turn on **Vibrate with sound**. The controller then follows the bass of whatever the PC is playing, as strongly as the slider says. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
+Turn on **Vibrate with sound**. The controller then follows whatever the PC is playing, as strongly as the slider says. Bass drums punch the heavy motor, bass notes make it hum, and snares and cymbals tap the light one. In the window, each grip fills with light as its motor runs, and every beat sends a wave through the grid. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
 
 ## Change the buttons
 

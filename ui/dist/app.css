@@ -11,7 +11,7 @@
   --line: #ffffff59;
   --field: #ffffff1c;
   --edge: #ffffff24;
-  --signal: #ff7a2f;
+  --signal: #ffffff;
   --move: 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -87,6 +87,7 @@ footer { position: absolute; left: 32px; right: 32px; bottom: 26px; display: fle
 }
 .switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.25s cubic-bezier(0.3, 1.6, 0.6, 1); }
 .switch input:checked { background: var(--signal); }
+.switch input:checked::after { background: #1d1d1d; }
 .switch input:checked::after { transform: translateX(16px); }
 .strength { display: flex; align-items: center; gap: 10px; transition: opacity 0.2s; }
 .strength output { width: 3em; font-variant-numeric: tabular-nums; }

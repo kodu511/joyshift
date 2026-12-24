@@ -31,7 +31,9 @@ const POLL: Duration = Duration::from_millis(8);
 /// How often the window hears about changes.
 const SHOW_EVERY: Duration = Duration::from_millis(16);
 /// How often the vibration changes. Bluetooth controllers cannot take much more.
-const VIBRATE_EVERY: Duration = Duration::from_millis(24);
+const VIBRATE_EVERY: Duration = Duration::from_millis(16);
+/// How soon the same strength is sent again, so that the controller keeps going.
+const REPEAT_EVERY: Duration = Duration::from_millis(80);
 /// The controller stops by itself after this long, in case the program does.
 const VIBRATE_FOR_MS: u32 = 150;
 const GAME_CHECK_EVERY: Duration = Duration::from_millis(500);
@@ -71,6 +73,8 @@ struct Vibrator {
     next_game_check: Instant,
     game: bool,
     running: bool,
+    /// The strengths sent last, and when.
+    sent: ([u16; 2], Instant),
     /// What the motors do now, for the window.
     shown: [f32; 2],
 }
@@ -85,6 +89,7 @@ impl Vibrator {
             next_game_check: now,
             game: false,
             running: false,
+            sent: ([0; 2], now),
             shown: [0.0; 2],
         };
         new.set(settings);
@@ -130,13 +135,17 @@ impl Vibrator {
         self.running = run;
         let scale = f32::from(self.settings.strength) / 100.0;
         self.shown = [motors.low * scale, motors.high * scale];
-        let power = |motor: f32| (motor * scale * f32::from(u16::MAX)) as u16;
+        let power = self.shown.map(|motor| (motor * f32::from(u16::MAX)) as u16);
+        if run && power == self.sent.0 && now < self.sent.1 + REPEAT_EVERY {
+            return;
+        }
+        self.sent = (power, now);
         for pad in pads.values() {
             unsafe {
                 SDL_RumbleGamepad(
                     pad.handle.as_ptr(),
-                    power(motors.low),
-                    power(motors.high),
+                    power[0],
+                    power[1],
                     VIBRATE_FOR_MS,
                 );
             }

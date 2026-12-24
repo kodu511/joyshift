@@ -4,10 +4,11 @@
 import * as THREE from 'three';
 
 export const SPOT = {
-  leftStick: [-4.45, 1.6], rightStick: [2.45, -1.15], dpad: [-2.35, -1.15], face: [4.4, 1.55],
-  view: [-1.25, 1.6], menu: [1.25, 1.6], home: [0, 3.05], turbo: [0, 0.62], macro: [0, -2.2],
+  leftStick: [-4.4, 1.3], rightStick: [2.3, -0.85], dpad: [-2.3, -0.85], face: [4.4, 1.3],
+  view: [-1.15, 1.22], menu: [1.15, 1.22], home: [0, 2.78],
 };
-export const WELL = 1.3;
+export const WELL = 1.27;
+export const DISH = 1.34;
 
 const len = Math.hypot;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -19,12 +20,12 @@ const carve = (a, b, k) => -blend(-a, -b, k);
 
 // Right half, from the middle of the top edge round to the middle of the arch.
 const HALF = [
-  [0, 3.95], [1.5, 3.95], [2.9, 3.98], [4.2, 4.0], [5.3, 3.68], [6.2, 2.9], [6.8, 1.7], [7.2, 0.1], [7.55, -1.8], [7.8, -3.7],
-  [7.75, -5.3], [7.2, -6.45], [6.3, -6.85], [5.4, -6.4], [4.8, -5.4], [4.25, -4.4], [3.4, -3.66], [2.2, -3.4], [0.9, -3.36],
+  [0, 3.8], [1.5, 3.79], [3.0, 3.7], [4.3, 3.38], [5.45, 2.72], [6.35, 1.65], [6.95, 0.2], [7.35, -1.5], [7.6, -3.2],
+  [7.5, -4.6], [6.95, -5.55], [6.1, -5.75], [5.3, -5.2], [4.65, -4.2], [3.9, -3.3], [2.9, -2.85], [1.5, -2.72],
 ];
 const outline = (() => {
   const points = [...HALF, ...HALF.slice(1).reverse().map(([x, y]) => [-x, y])].map(p => new THREE.Vector2(...p));
-  points.splice(HALF.length, 0, new THREE.Vector2(0, -3.36));
+  points.splice(HALF.length, 0, new THREE.Vector2(0, -2.7));
   const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(p.x, p.y, 0)), true, 'centripetal');
   return curve.getSpacedPoints(420).slice(0, 420).map(p => [p.x, p.y]);
 })();
@@ -63,7 +64,7 @@ function insideAt(x, y) { // cubic, so highlights run smoothly over the surface
 // ---- The solid ----------------------------------------------------------------
 
 /** The grips bend away from the player. Also used by the paint, in materials.js. */
-export const middle = y => -0.022 * Math.max(0, -y) ** 2;
+export const middle = y => -0.03 * Math.max(0, -y) ** 2;
 
 function shell(x, y, z) {
   const depth = z - middle(y), edge = 1 - Math.min(insideAt(x, y) / 2.15, 1);
@@ -90,21 +91,23 @@ export function faceTilt([x, y], reach = 1) {
 
 const heights = Object.fromEntries(Object.entries(SPOT).map(([k, s]) => [k, faceHeight(...s)]));
 // The black shoulder keys sit behind the white front, from the panel to the corners.
-const shoulder = (x, y, z) => slab(x - 4.95, y - 3.8, z + 0.6, 2.05, 1.45, 0.72, 0.18);
+const shoulder = (x, y, z) => slab(x - 4.95, y - 3.35, z + 0.6, 2.05, 1.45, 0.72, 0.18);
 
 function body(x, y, z) {
   let d = shell(x, y, z);
   if (z > 0) {
     d = carve(d, -disc(x, y, z, SPOT.leftStick, WELL, heights.leftStick - 0.62, 0.1), 0.13);
     d = carve(d, -disc(x, y, z, SPOT.rightStick, WELL, heights.rightStick - 0.62, 0.1), 0.13);
+    // The D-pad stands in a shallow round dish.
+    d = carve(d, 5.4 - len(x - SPOT.dpad[0], y - SPOT.dpad[1], z - heights.dpad - 5.23), 0.1);
   }
   return carve(d, -Math.max(shoulder(Math.abs(x), y, z) - 0.05, -shell(x, y, z) - 0.55), 0.13);
 }
 const bumper = (x, y, z) => carve(shell(x, y, z) - 0.1, shoulder(x, y, z), 0.12);
 const trigger = (x, y, z) => {
   // A wide paddle that follows the slope of the corner, flat in front.
-  const u = x - 4.9, back = z + 1.75, top = 3.62 - 0.17 * u - 0.13 * u * u + 0.05 * back * back;
-  const d = slab(u, y - top + 1.2, back, 1.65, 1.2, 1.15, 0.42);
+  const u = x - 4.9, back = z + 1.75, top = 3.42 - 0.3 * u - 0.12 * u * u + 0.05 * back * back;
+  const d = slab(u, y - top + 1.2, back, 1.65, 1.2, 1.15, 0.68);
   return carve(d, z + 1.36, 0.3);
 };
 const cross = (x, y, z) => {
@@ -168,6 +171,6 @@ function mesh(field, min, max, step) {
 
 export const bodyShape = () => mesh(body, [-8.4, -7.4, -4.6], [8.4, 4.7, 2], 0.08);
 // Right-hand versions. The left ones are mirrored.
-export const bumperShape = () => mesh(bumper, [2.6, 1.9, -1.8], [7.6, 4.9, 0.6], 0.05);
+export const bumperShape = () => mesh(bumper, [2.6, 1.4, -1.8], [7.6, 4.6, 0.6], 0.05);
 export const triggerShape = () => mesh(trigger, [3.0, 0.6, -3.2], [6.8, 4.4, -1.1], 0.045);
 export const crossShape = () => mesh(cross, [-1.4, -1.4, -0.6], [1.4, 1.4, 0.6], 0.035);
