@@ -53,6 +53,11 @@ impl<O: Output> Engine<O> {
         }
     }
 
+    /// True while the activate button is held.
+    pub fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }

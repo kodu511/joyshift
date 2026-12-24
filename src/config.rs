@@ -1,6 +1,6 @@
 //! What the user can change in config.json.
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, fmt, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,21 +43,40 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("show_desktop", Action::ShowDesktop),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Strength {
-    Light,
-    #[default]
-    Medium,
-    Strong,
-}
-
 /// Vibration that follows the sound.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vibration {
     pub on: bool,
-    pub strength: Strength,
+    /// In percent.
+    #[serde(deserialize_with = "strength")]
+    pub strength: u8,
+}
+
+impl Default for Vibration {
+    fn default() -> Self {
+        Self {
+            on: false,
+            strength: 65,
+        }
+    }
+}
+
+/// Accepts a percentage, or the words that the first version used.
+fn strength<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u8, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Strength {
+        Percent(u8),
+        Word(String),
+    }
+    match Strength::deserialize(from)? {
+        Strength::Percent(p) if p <= 100 => Ok(p),
+        Strength::Word(w) if w == "light" => Ok(35),
+        Strength::Word(w) if w == "medium" => Ok(65),
+        Strength::Word(w) if w == "strong" => Ok(100),
+        _ => Err(serde::de::Error::custom("strength must be a number from 0 to 100")),
+    }
 }
 
 /// The file as written on disk.
@@ -187,6 +206,31 @@ fn parse_action(text: &str) -> Result<Action, String> {
         })
 }
 
+const KEYS: &[(&str, u16)] = &[
+    ("ctrl", 0x11),
+    ("shift", 0x10),
+    ("alt", 0x12),
+    ("win", 0x5B),
+    ("enter", 0x0D),
+    ("esc", 0x1B),
+    ("tab", 0x09),
+    ("space", 0x20),
+    ("backspace", 0x08),
+    ("pageup", 0x21),
+    ("pagedown", 0x22),
+    ("end", 0x23),
+    ("home", 0x24),
+    ("left", 0x25),
+    ("up", 0x26),
+    ("right", 0x27),
+    ("down", 0x28),
+    ("printscreen", 0x2C),
+    ("insert", 0x2D),
+    ("delete", 0x2E),
+];
+/// The code before F1.
+const F0: u16 = 0x6F;
+
 fn key_code(name: &str) -> Result<u16, String> {
     let name = name.to_ascii_lowercase();
     if let [c @ (b'a'..=b'z' | b'0'..=b'9')] = name.as_bytes() {
@@ -197,31 +241,33 @@ fn key_code(name: &str) -> Result<u16, String> {
         .and_then(|n| n.parse::<u16>().ok())
         .filter(|n| (1..=24).contains(n))
     {
-        return Ok(0x6F + n);
+        return Ok(F0 + n);
     }
-    Ok(match name.as_str() {
-        "ctrl" => 0x11,
-        "shift" => 0x10,
-        "alt" => 0x12,
-        "win" => 0x5B,
-        "enter" => 0x0D,
-        "esc" => 0x1B,
-        "tab" => 0x09,
-        "space" => 0x20,
-        "backspace" => 0x08,
-        "pageup" => 0x21,
-        "pagedown" => 0x22,
-        "end" => 0x23,
-        "home" => 0x24,
-        "left" => 0x25,
-        "up" => 0x26,
-        "right" => 0x27,
-        "down" => 0x28,
-        "printscreen" => 0x2C,
-        "insert" => 0x2D,
-        "delete" => 0x2E,
-        _ => return Err(format!("there is no key called \"{name}\"")),
-    })
+    let known = KEYS.iter().find(|(key, _)| *key == name);
+    known
+        .map(|(_, code)| *code)
+        .ok_or_else(|| format!("there is no key called \"{name}\""))
+}
+
+/// Writes an action the way config.json does.
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Action::Open(target) => write!(f, "open:{target}"),
+            Action::Keys(codes) => {
+                let name = |code: &u16| match KEYS.iter().find(|(_, c)| c == code) {
+                    Some((name, _)) => name.to_string(),
+                    None if *code > F0 => format!("f{}", code - F0),
+                    None => char::from(*code as u8).to_ascii_lowercase().to_string(),
+                };
+                write!(f, "keys:{}", codes.iter().map(name).collect::<Vec<_>>().join("+"))
+            }
+            simple => {
+                let entry = SIMPLE_ACTIONS.iter().find(|(_, a)| a == simple);
+                f.write_str(entry.expect("every other action is in the list").0)
+            }
+        }
+    }
 }
 
 /// Reads the config, creating it with the defaults if it does not exist.
@@ -244,13 +290,28 @@ fn parse(text: &str) -> Result<File, String> {
         .map_err(|e| format!("config.json has a mistake in it: {e}"))
 }
 
-/// Changes only the vibration settings in the file. A file with a mistake is left alone.
-pub fn save_vibration(path: &Path, vibration: Vibration) -> Result<(), String> {
+/// Changes part of the file and returns the new settings. A file with a mistake is left alone.
+fn change(path: &Path, edit: impl FnOnce(&mut File)) -> Result<Config, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("Could not read config.json: {e}"))?;
     let mut file = parse(&text)?;
-    file.vibration = vibration;
+    edit(&mut file);
     let text = serde_json::to_string_pretty(&file).expect("the config can be written");
-    fs::write(path, text + "\n").map_err(|e| format!("Could not save config.json: {e}"))
+    let config = file.try_into()?;
+    fs::write(path, text + "\n").map_err(|e| format!("Could not save config.json: {e}"))?;
+    Ok(config)
+}
+
+pub fn save_vibration(path: &Path, vibration: Vibration) -> Result<Config, String> {
+    change(path, |file| file.vibration = vibration)
+}
+
+pub fn save_button(path: &Path, name: &str, action: &str) -> Result<Config, String> {
+    // Check the action by itself first, for a shorter message.
+    parse_action(action).map_err(|e| e[..1].to_uppercase() + &e[1..] + ".")?;
+    button(name)?;
+    change(path, |file| {
+        file.buttons.insert(name.into(), action.into());
+    })
 }
 
 #[cfg(test)]
@@ -290,26 +351,56 @@ mod tests {
     }
 
     #[test]
-    fn saves_vibration_and_keeps_the_rest() {
-        let path = std::env::temp_dir().join(format!("remote-vibration-{}.json", std::process::id()));
+    fn saves_changes_and_keeps_the_rest() {
+        let path = std::env::temp_dir().join(format!("joyshift-change-{}.json", std::process::id()));
         fs::write(&path, with_buttons(r#"{"a":"mute"}"#)).unwrap();
         assert_eq!(
             load(&path).unwrap().vibration,
             Vibration::default(),
             "older files still work"
         );
-        let vibration = Vibration {
-            on: true,
-            strength: Strength::Strong,
-        };
+        let vibration = Vibration { on: true, strength: 40 };
         save_vibration(&path, vibration).unwrap();
-        let config = load(&path).unwrap();
+        let config = save_button(&path, "b", "keys:ctrl+f5").unwrap();
+        assert_eq!(load(&path), Ok(config.clone()));
         assert_eq!(config.vibration, vibration);
-        assert_eq!(config.buttons, BTreeMap::from([("a", Action::Mute)]));
+        assert_eq!(
+            config.buttons,
+            BTreeMap::from([("a", Action::Mute), ("b", Action::Keys(vec![0x11, 0x74]))])
+        );
+
+        let before = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            save_button(&path, "b", "keys:blah").unwrap_err(),
+            "There is no key called \"blah\"."
+        );
+        assert!(save_button(&path, "zz", "mute").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::write(&path, "{ oops").unwrap();
         assert!(save_vibration(&path, vibration).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ oops");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn strength_takes_numbers_and_old_words() {
+        let read = |s: &str| serde_json::from_str::<Vibration>(&format!(r#"{{"on":true,"strength":{s}}}"#));
+        assert_eq!(read("80").unwrap().strength, 80);
+        assert_eq!(read("\"strong\"").unwrap().strength, 100);
+        assert!(read("101").is_err() && read("\"loud\"").is_err());
+    }
+
+    #[test]
+    fn actions_write_the_way_they_are_read() {
+        for text in [
+            "keys:ctrl+shift+a+f12+5+left",
+            "open:https://example.com",
+            "none",
+            "play_pause",
+            "show_desktop",
+        ] {
+            assert_eq!(parse_action(text).unwrap().to_string(), text);
+        }
     }
 
     #[test]

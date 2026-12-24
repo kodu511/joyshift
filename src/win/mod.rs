@@ -1,4 +1,4 @@
-//! The Windows side: tray icon, controllers and actions.
+//! The Windows side: tray icon, window, controllers and actions.
 
 mod audio;
 mod brightness;
@@ -6,42 +6,45 @@ mod games;
 mod log;
 mod output;
 mod pads;
+mod window;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr::null,
-    sync::{
-        Arc, Mutex,
-        mpsc::{self, Sender},
-    },
-    thread,
+    sync::mpsc::{self, Sender},
+    thread::{self, JoinHandle},
 };
 
+use tao::{
+    event::{Event as LoopEvent, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+};
 use tray_icon::{
-    Icon, TrayIconBuilder,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-    System::Threading::{CreateMutexW, GetCurrentThreadId},
-    UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, PostThreadMessageW,
-        TranslateMessage, WM_APP,
-    },
+    System::Threading::CreateMutexW,
+    UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW},
 };
+use wry::WebContext;
 
-use crate::config::{self, Config, Strength, Vibration};
+use crate::config::{self, Config, Vibration};
 use log::log;
 use pads::Command;
+use window::{Ask, Show, View};
 
-const NAME: &str = "Joyshift";
-/// Tells the tray thread that `Status` has changed.
-const STATUS_CHANGED: u32 = WM_APP + 1;
+const NAME: &str = "JoyShift";
 
-/// What the controller thread reports to the tray.
-enum Status {
-    Connected(Vec<String>),
-    Failed(String),
+/// What wakes the main thread.
+pub enum Event {
+    Menu(MenuId),
+    TrayClicked,
+    Show(Show),
+    /// A message from the window's page.
+    Asked(String),
+    ControllersFailed(String),
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -63,11 +66,11 @@ fn message(text: &str) {
 pub fn run() {
     // Two copies would both react to every press. The handle stays open until the program ends.
     let already_running = unsafe {
-        CreateMutexW(null(), 0, wide("Local\\JoyshiftRunning").as_ptr());
+        CreateMutexW(null(), 0, wide("Local\\JoyShiftRunning").as_ptr());
         GetLastError() == ERROR_ALREADY_EXISTS
     };
     if already_running {
-        return message("Joyshift is already running. Look for its icon near the clock.");
+        return message("JoyShift is already running. Click its icon near the clock to open it.");
     }
     if let Err(e) = start() {
         log!("{e}");
@@ -79,133 +82,275 @@ fn start() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let folder = exe.parent().map(PathBuf::from).unwrap_or_default();
     log::start(&folder.join("joyshift-log.txt"));
-    let config_path = folder.join("config.json");
-    let config = config::load(&config_path).unwrap_or_else(|e| {
+    let path = folder.join("config.json");
+    let config = config::load(&path).unwrap_or_else(|e| {
         message(&format!("{e}\n\nThe standard buttons are used until this is fixed."));
         Config::default()
     });
 
-    let item = |text: &str, enabled| MenuItem::new(text, enabled, None);
-    let status_item = item("No controller connected", false);
-    let pause = CheckMenuItem::new("Pause", true, false, None);
-    let mut vibration = config.vibration;
-    let vibrate = CheckMenuItem::new("Vibrate with sound", true, vibration.on, None);
-    let strengths = [
-        ("Light", Strength::Light),
-        ("Medium", Strength::Medium),
-        ("Strong", Strength::Strong),
-    ]
-    .map(|(name, s)| (CheckMenuItem::new(name, true, vibration.strength == s, None), s));
-    let strength_menu = Submenu::with_items(
-        "Vibration strength",
-        true,
-        &[&strengths[0].0, &strengths[1].0, &strengths[2].0],
-    )
-    .map_err(|e| format!("Could not make the menu: {e}"))?;
-    let show_vibration = |v: Vibration| {
-        vibrate.set_checked(v.on);
-        strengths
-            .iter()
-            .for_each(|(item, s)| item.set_checked(*s == v.strength));
-    };
-    let edit = item("Edit buttons", true);
-    let reload = item("Reload buttons", true);
-    let quit = item("Quit", true);
-    let line = PredefinedMenuItem::separator;
-    let menu = Menu::with_items(&[
-        &status_item,
-        &line(),
-        &vibrate,
-        &strength_menu,
-        &line(),
-        &pause,
-        &edit,
-        &reload,
-        &line(),
-        &quit,
-    ])
-    .map_err(|e| format!("Could not make the menu: {e}"))?;
-    let _tray = TrayIconBuilder::new()
-        .with_tooltip(NAME)
-        .with_icon(icon())
-        .with_menu(Box::new(menu))
-        .build()
-        .map_err(|e| format!("Could not add the icon near the clock: {e}"))?;
-
-    let status = Arc::new(Mutex::new(Status::Connected(vec![])));
+    let events = EventLoopBuilder::<Event>::with_user_event().build();
+    let proxy = events.create_proxy();
+    let tray = Tray::new(&config, &proxy)?;
     let (commands, inbox) = mpsc::channel();
     let controllers = {
-        let status = status.clone();
-        let tray_thread = unsafe { GetCurrentThreadId() };
-        let report = move |new: Status| {
-            *status.lock().unwrap() = new;
-            unsafe { PostThreadMessageW(tray_thread, STATUS_CHANGED, 0, 0) };
-        };
+        let (config, proxy) = (config.clone(), proxy.clone());
         thread::spawn(move || {
-            if let Err(e) = pads::read(config, inbox, &report) {
+            // Sending fails only when the program is closing.
+            let show = |message| drop(proxy.send_event(Event::Show(message)));
+            if let Err(e) = pads::read(config, inbox, &show) {
                 log!("{e}");
-                report(Status::Failed(e));
+                let _ = proxy.send_event(Event::ControllersFailed(e));
             }
         })
     };
-    let tell = |sender: &Sender<Command>, command| {
-        // Fails only if the controller thread has stopped, which it reports itself.
-        let _ = sender.send(command);
+    // The web view keeps its cache here instead of next to the program.
+    let cache = std::env::var_os("LOCALAPPDATA").map(|dir| Path::new(&dir).join(NAME));
+    let mut app = App {
+        path,
+        config,
+        paused: false,
+        tray,
+        view: None,
+        context: WebContext::new(cache),
+        commands: Some(commands),
+        controllers: Some(controllers),
+        proxy,
     };
-
-    let mut msg: MSG = unsafe { std::mem::zeroed() };
-    'running: while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
-        if msg.hwnd.is_null() && msg.message == STATUS_CHANGED {
-            match &*status.lock().unwrap() {
-                Status::Connected(names) if names.is_empty() => status_item.set_text("No controller connected"),
-                Status::Connected(names) => status_item.set_text(format!("Connected: {}", names.join(", "))),
-                Status::Failed(e) => return Err(format!("Could not read controllers: {e}")),
+    events.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            LoopEvent::NewEvents(tao::event::StartCause::Init) => app.open(target),
+            LoopEvent::UserEvent(Event::TrayClicked) => app.open(target),
+            LoopEvent::UserEvent(Event::Menu(id)) if id == *app.tray.open.id() => app.open(target),
+            LoopEvent::UserEvent(Event::Menu(id)) if id == *app.tray.quit.id() => {
+                app.stop();
+                *flow = ControlFlow::Exit;
             }
-            continue;
+            LoopEvent::UserEvent(Event::Menu(id)) => app.menu(&id),
+            LoopEvent::UserEvent(Event::Show(message)) => app.show(&message),
+            LoopEvent::UserEvent(Event::Asked(text)) => app.asked(&text),
+            LoopEvent::UserEvent(Event::ControllersFailed(e)) => {
+                message(&format!("Could not read controllers: {e}"));
+                *flow = ControlFlow::Exit;
+            }
+            LoopEvent::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => app.close(),
+            _ => {}
         }
-        unsafe {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    })
+}
+
+struct Tray {
+    _icon: TrayIcon,
+    open: MenuItem,
+    vibrate: CheckMenuItem,
+    pause: CheckMenuItem,
+    edit: MenuItem,
+    reload: MenuItem,
+    quit: MenuItem,
+}
+
+impl Tray {
+    fn new(config: &Config, proxy: &EventLoopProxy<Event>) -> Result<Self, String> {
+        let item = |text| MenuItem::new(text, true, None);
+        let open = item("Open JoyShift");
+        let vibrate = CheckMenuItem::new("Vibrate with sound", true, config.vibration.on, None);
+        let pause = CheckMenuItem::new("Pause", true, false, None);
+        let edit = item("Open settings file");
+        let reload = item("Reload settings file");
+        let quit = item("Quit");
+        let line = PredefinedMenuItem::separator;
+        let menu = Menu::with_items(&[
+            &open,
+            &line(),
+            &vibrate,
+            &pause,
+            &line(),
+            &edit,
+            &reload,
+            &line(),
+            &quit,
+        ])
+        .map_err(|e| format!("Could not make the menu: {e}"))?;
+        let (pixels, size) = icon();
+        let icon = TrayIconBuilder::new()
+            .with_tooltip(NAME)
+            .with_icon(Icon::from_rgba(pixels, size, size).expect("the icon has the right size"))
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()
+            .map_err(|e| format!("Could not add the icon near the clock: {e}"))?;
+        let menu_proxy = proxy.clone();
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+            let _ = menu_proxy.send_event(Event::Menu(event.id));
+        })));
+        let tray_proxy = proxy.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let _ = tray_proxy.send_event(Event::TrayClicked);
+            }
+        }));
+        Ok(Self {
+            _icon: icon,
+            open,
+            vibrate,
+            pause,
+            edit,
+            reload,
+            quit,
+        })
+    }
+}
+
+struct App {
+    path: PathBuf,
+    config: Config,
+    paused: bool,
+    tray: Tray,
+    /// The window uses memory and graphics power, so it exists only while open.
+    view: Option<View>,
+    context: WebContext,
+    commands: Option<Sender<Command>>,
+    controllers: Option<JoinHandle<()>>,
+    proxy: EventLoopProxy<Event>,
+}
+
+impl App {
+    fn open(&mut self, target: &tao::event_loop::EventLoopWindowTarget<Event>) {
+        if let Some(view) = &self.view {
+            view.window.set_minimized(false);
+            view.window.set_focus();
+            return;
         }
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == pause.id() {
-                tell(&commands, Command::Pause(pause.is_checked()));
-            } else if event.id == edit.id() {
-                output::open("notepad.exe", Some(&config_path.to_string_lossy()));
-            } else if event.id == reload.id() {
-                match config::load(&config_path) {
-                    Ok(config) => {
-                        vibration = config.vibration;
-                        show_vibration(vibration);
-                        tell(&commands, Command::Config(config));
-                    }
-                    Err(e) => message(&format!("{e}\n\nYour previous buttons are still in use.")),
-                }
-            } else if event.id == quit.id() {
-                break 'running;
-            } else {
-                if event.id == vibrate.id() {
-                    vibration.on = vibrate.is_checked();
-                } else if let Some((_, strength)) = strengths.iter().find(|(item, _)| event.id == item.id()) {
-                    vibration.strength = *strength;
-                } else {
-                    continue;
-                }
-                show_vibration(vibration);
-                tell(&commands, Command::Vibration(vibration));
-                if let Err(e) = config::save_vibration(&config_path, vibration) {
-                    message(&format!("{e}\n\nThe vibration setting works until you quit."));
-                }
+        match View::open(target, self.proxy.clone(), &mut self.context, icon()) {
+            Ok(view) => self.view = Some(view),
+            Err(e) => {
+                log!("{e}");
+                message(&format!(
+                    "{e}\n\nThe controller still works. Use the icon near the clock."
+                ));
             }
         }
     }
-    drop(commands); // the controller thread lets go of all keys and stops
-    let _ = controllers.join();
-    Ok(())
+
+    fn close(&mut self) {
+        self.tell(Command::WindowClosed);
+        self.view = None;
+    }
+
+    fn stop(&mut self) {
+        self.view = None;
+        self.commands = None; // the controller thread lets go of all keys and stops
+        if let Some(thread) = self.controllers.take() {
+            let _ = thread.join();
+        }
+    }
+
+    fn tell(&self, command: Command) {
+        if let Some(commands) = &self.commands {
+            // Fails only if the controller thread has stopped, which it reports itself.
+            let _ = commands.send(command);
+        }
+    }
+
+    fn show(&self, message: &Show) {
+        if let Some(view) = &self.view {
+            view.show(message);
+        }
+    }
+
+    /// Brings the tray menu and the window in line with the settings.
+    fn show_settings(&self) {
+        self.tray.vibrate.set_checked(self.config.vibration.on);
+        self.tray.pause.set_checked(self.paused);
+        self.show(&Show::Config {
+            config: (&self.config).into(),
+            paused: self.paused,
+        });
+    }
+
+    fn menu(&mut self, id: &MenuId) {
+        if id == self.tray.vibrate.id() {
+            self.vibrate(
+                Vibration {
+                    on: self.tray.vibrate.is_checked(),
+                    ..self.config.vibration
+                },
+                true,
+            );
+            self.show_settings();
+        } else if id == self.tray.pause.id() {
+            self.pause(self.tray.pause.is_checked());
+            self.show_settings();
+        } else if id == self.tray.edit.id() {
+            output::open("notepad.exe", Some(&self.path.to_string_lossy()));
+        } else if id == self.tray.reload.id() {
+            match config::load(&self.path) {
+                Ok(config) => self.use_config(config),
+                Err(e) => message(&format!("{e}\n\nYour previous settings are still in use.")),
+            }
+        }
+    }
+
+    fn asked(&mut self, text: &str) {
+        match serde_json::from_str(text) {
+            Ok(Ask::Ready) => {
+                log!("window ready");
+                self.show_settings();
+                self.tell(Command::WindowOpened);
+            }
+            Ok(Ask::Pause { on }) => {
+                self.pause(on);
+                self.tray.pause.set_checked(on);
+            }
+            Ok(Ask::Vibration { on, strength, save }) => {
+                self.vibrate(
+                    Vibration {
+                        on,
+                        strength: strength.min(100),
+                    },
+                    save,
+                );
+                self.tray.vibrate.set_checked(on);
+            }
+            Ok(Ask::Button { button, action }) => match config::save_button(&self.path, &button, &action) {
+                Ok(config) => self.use_config(config),
+                Err(error) => self.show(&Show::Rejected { error }),
+            },
+            Err(e) => log!("the window sent something unknown: {e}"),
+        }
+    }
+
+    fn use_config(&mut self, config: Config) {
+        self.config = config;
+        self.tell(Command::Config(self.config.clone()));
+        self.show_settings();
+    }
+
+    fn pause(&mut self, on: bool) {
+        self.paused = on;
+        self.tell(Command::Pause(on));
+    }
+
+    fn vibrate(&mut self, vibration: Vibration, save: bool) {
+        self.config.vibration = vibration;
+        self.tell(Command::Vibration(vibration));
+        if save && let Err(e) = config::save_vibration(&self.path, vibration) {
+            log!("{e}");
+            message(&format!("{e}\n\nThe vibration setting works until you quit."));
+        }
+    }
 }
 
 /// Draws a small controller, so the program needs no separate icon file.
-fn icon() -> Icon {
+fn icon() -> (Vec<u8>, u32) {
     const N: i32 = 32;
     let mut pixels = Vec::with_capacity((N * N * 4) as usize);
     for y in 0..N {
@@ -223,5 +368,5 @@ fn icon() -> Icon {
             });
         }
     }
-    Icon::from_rgba(pixels, N as u32, N as u32).expect("the icon has the right size")
+    (pixels, N as u32)
 }

@@ -1,6 +1,7 @@
 /target
+/ui/node_modules
 config.json
-joyshift-log.txt
-*.exe
 remote-log*.txt
 joyshift-log*.txt
+*.exe
+*.dll

@@ -1,10 +1,10 @@
-# Joyshift
+# JoyShift
 
 Hold one controller button and use the others to control the PC. Written in Rust, for Windows.
 
 ## Use it
 
-1. Open `joyshift.exe`. A blue controller icon appears near the clock.
+1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it.
 2. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |
@@ -19,20 +19,21 @@ Hold one controller button and use the others to control the PC. Written in Rust
 | Y / Triangle | Open YouTube |
 | Menu / Options | Show the desktop |
 
-The remote ignores the controller while a full-screen program is in front, unless it is a known browser or video player. Right-click the icon to pause it.
+While you hold View, the window goes dark and shows what each button does. Closing the window keeps JoyShift running. Click the icon near the clock to open it again, or right-click it to pause or quit.
+
+The remote ignores the controller while a full-screen program is in front, unless it is a known browser or video player.
 
 ## Feel the music
 
-Right-click the icon and turn on **Vibrate with sound**. The controller then follows the bass of whatever the PC is playing. **Vibration strength** has Light, Medium and Strong. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
+Turn on **Vibrate with sound**. The controller then follows the bass of whatever the PC is playing, as strongly as the slider says. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
 
 ## Change the buttons
 
-Right-click the icon, choose **Edit buttons**, save the file, then choose **Reload buttons**.
+Choose **Change buttons**, then a label. A button can open a program, file or web address, such as `spotify:`, or press a keyboard shortcut, such as `ctrl+shift+esc`.
 
-- Buttons: `a b x y lb rb lt rt up down left right view menu home ls rs` (`ls` and `rs` are stick clicks)
-- Actions: `play_pause next_track previous_track volume_up volume_down mute brightness_up brightness_down next_window previous_window show_desktop none`
-- `open:` starts a program, file or web address, such as `open:spotify:` or `open:C:\\Windows\\notepad.exe` (write each `\` twice)
-- `keys:` presses a shortcut, such as `keys:ctrl+shift+esc`
+The rest is in `config.json`. Right-click the icon near the clock, choose **Open settings file**, save it, then choose **Reload settings file**.
+
+- `activate` is the button to hold. Names: `a b x y lb rb lt rt up down left right view menu home ls rs`
 - `games` lists programs that always switch the remote off, such as `"game.exe"`. Use it for games that run in a window.
 - `video_apps` lists programs that keep it on when full screen.
 
@@ -41,7 +42,10 @@ Right-click the icon, choose **Edit buttons**, save the file, then choose **Relo
 - `src/engine.rs` decides what a press means. It has no Windows code, and its tests run anywhere.
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
-- `src/win/` has the tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
+- `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
+- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `body.js` sculpts its shape from formulas, so there is no model file. `ui/dist/` is the built page, which goes into the program.
+
+After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 
 `cargo test` runs the tests. `cargo build --release` builds the program. On Windows that needs Rust, CMake and the Visual Studio C++ build tools, because SDL3 is built from source. The released file was built on Linux with `--target x86_64-pc-windows-gnu`. Building on Windows itself has not been tried yet.
 

@@ -11,9 +11,9 @@ use std::{
 
 use sdl3_sys::everything::*;
 
-use super::{Status, audio::Listener, brightness, games, log::log, output::Windows};
+use super::{audio::Listener, brightness, games, log::log, output::Windows, window::Show};
 use crate::{
-    config::{Config, Strength, Vibration},
+    config::{Config, Vibration},
     engine::Engine,
     rumble::Motors,
 };
@@ -22,9 +22,14 @@ pub enum Command {
     Pause(bool),
     Config(Config),
     Vibration(Vibration),
+    /// Send the window everything, now and as it changes.
+    WindowOpened,
+    WindowClosed,
 }
 
 const POLL: Duration = Duration::from_millis(8);
+/// How often the window hears about changes.
+const SHOW_EVERY: Duration = Duration::from_millis(16);
 /// How often the vibration changes. Bluetooth controllers cannot take much more.
 const VIBRATE_EVERY: Duration = Duration::from_millis(24);
 /// The controller stops by itself after this long, in case the program does.
@@ -43,7 +48,19 @@ const TRIGGERS: [(SDL_GamepadAxis, &str); 2] = [
 struct Pad {
     handle: NonNull<SDL_Gamepad>,
     name: String,
+    kind: &'static str,
+    /// Whether it can tell how it is held.
+    motion: bool,
     pulled: [bool; 2],
+}
+
+impl Pad {
+    /// Motion uses battery, so it runs only while the window shows it.
+    fn sense_motion(&self, on: bool) {
+        if self.motion {
+            unsafe { SDL_SetGamepadSensorEnabled(self.handle.as_ptr(), SDL_SENSOR_ACCEL, on) };
+        }
+    }
 }
 
 /// Vibrates every controller along with the sound.
@@ -54,6 +71,8 @@ struct Vibrator {
     next_game_check: Instant,
     game: bool,
     running: bool,
+    /// What the motors do now, for the window.
+    shown: [f32; 2],
 }
 
 impl Vibrator {
@@ -66,6 +85,7 @@ impl Vibrator {
             next_game_check: now,
             game: false,
             running: false,
+            shown: [0.0; 2],
         };
         new.set(settings);
         new
@@ -104,14 +124,12 @@ impl Vibrator {
         };
         let run = motors != Motors::default();
         if !run && !self.running {
+            self.shown = [0.0; 2];
             return; // already still, so leave the controller alone
         }
         self.running = run;
-        let scale = match self.settings.strength {
-            Strength::Light => 0.35,
-            Strength::Medium => 0.65,
-            Strength::Strong => 1.0,
-        };
+        let scale = f32::from(self.settings.strength) / 100.0;
+        self.shown = [motors.low * scale, motors.high * scale];
         let power = |motor: f32| (motor * scale * f32::from(u16::MAX)) as u16;
         for pad in pads.values() {
             unsafe {
@@ -123,6 +141,151 @@ impl Vibrator {
                 );
             }
         }
+    }
+}
+
+/// The buttons in the order the window expects them.
+const SHOWN_BUTTONS: [SDL_GamepadButton; 15] = [
+    SDL_GAMEPAD_BUTTON_SOUTH,
+    SDL_GAMEPAD_BUTTON_EAST,
+    SDL_GAMEPAD_BUTTON_WEST,
+    SDL_GAMEPAD_BUTTON_NORTH,
+    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+    SDL_GAMEPAD_BUTTON_DPAD_UP,
+    SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+    SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+    SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+    SDL_GAMEPAD_BUTTON_BACK,
+    SDL_GAMEPAD_BUTTON_START,
+    SDL_GAMEPAD_BUTTON_GUIDE,
+    SDL_GAMEPAD_BUTTON_LEFT_STICK,
+    SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+];
+const SHOWN_AXES: [SDL_GamepadAxis; 6] = [
+    SDL_GAMEPAD_AXIS_LEFTX,
+    SDL_GAMEPAD_AXIS_LEFTY,
+    SDL_GAMEPAD_AXIS_RIGHTX,
+    SDL_GAMEPAD_AXIS_RIGHTY,
+    SDL_GAMEPAD_AXIS_LEFT_TRIGGER,
+    SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
+];
+
+/// Tells the window what the controller does, while there is a window.
+struct Mirror<'a> {
+    show: &'a dyn Fn(Show),
+    open: bool,
+    next: Instant,
+    /// The controller on screen: the one used last.
+    pad: Option<SDL_JoystickID>,
+    /// The last message of each kind, so that only changes are sent.
+    sent: [Option<Show>; 5],
+}
+
+impl Mirror<'_> {
+    fn send(&mut self, slot: usize, message: Show) {
+        if self.sent[slot].as_ref() != Some(&message) {
+            (self.show)(message.clone());
+            self.sent[slot] = Some(message);
+        }
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        pads: &HashMap<SDL_JoystickID, Pad>,
+        engine: &mut Engine<Windows>,
+        motors: [f32; 2],
+    ) {
+        let done = std::mem::take(&mut engine.output.done);
+        if !self.open || now < self.next && done.is_empty() {
+            return;
+        }
+        self.next = now + SHOW_EVERY;
+        self.pad = self
+            .pad
+            .filter(|id| pads.contains_key(id))
+            .or_else(|| pads.keys().next().copied());
+        let Some(pad) = self.pad.map(|id| &pads[&id]) else {
+            // Forget the rest, so that all of it is sent when a controller comes back.
+            self.sent[1..].fill(None);
+            return self.send(
+                0,
+                Show::Pad {
+                    connected: false,
+                    name: String::new(),
+                    kind: "xbox",
+                },
+            );
+        };
+        let handle = pad.handle.as_ptr();
+        self.send(
+            0,
+            Show::Pad {
+                connected: true,
+                name: pad.name.clone(),
+                kind: pad.kind,
+            },
+        );
+        let bits = SHOWN_BUTTONS.iter().enumerate();
+        let buttons = bits.fold(0, |all, (i, b)| {
+            all | u32::from(unsafe { SDL_GetGamepadButton(handle, *b) }) << i
+        });
+        let mut axes = SHOWN_AXES.map(|a| f32::from(unsafe { SDL_GetGamepadAxis(handle, a) }) / 32767.0);
+        for stick in axes[..4].chunks_exact_mut(2) {
+            // Sticks never rest exactly in the middle.
+            if stick[0].hypot(stick[1]) < 0.08 {
+                stick.fill(0.0);
+            }
+        }
+        self.send(
+            1,
+            Show::Input {
+                buttons,
+                axes: axes.map(round),
+            },
+        );
+        self.send(2, Show::Shift { on: engine.is_active() });
+        self.send(
+            3,
+            Show::Motors {
+                low: round(motors[0]),
+                high: round(motors[1]),
+            },
+        );
+        if pad.motion {
+            // Which way is up, seen from the controller: right, out of its face, toward the player.
+            let mut up = [0.0f32; 3];
+            let read = unsafe { SDL_GetGamepadSensorData(handle, SDL_SENSOR_ACCEL, up.as_mut_ptr(), 3) };
+            if read && up != [0.0; 3] {
+                let angles = [(-up[2]).atan2(up[1]), -up[0].atan2(up[1])];
+                self.send(
+                    4,
+                    Show::Turn {
+                        angles: angles.map(round),
+                    },
+                );
+            }
+        }
+        for action in done {
+            (self.show)(Show::Action { action });
+        }
+    }
+}
+
+fn round(value: f32) -> f32 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Which names and symbols the window shows.
+fn kind(handle: *mut SDL_Gamepad) -> &'static str {
+    match unsafe { SDL_GetGamepadType(handle) } {
+        SDL_GAMEPAD_TYPE_PS3 | SDL_GAMEPAD_TYPE_PS4 | SDL_GAMEPAD_TYPE_PS5 => "playstation",
+        SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR => "nintendo",
+        _ => "xbox",
     }
 }
 
@@ -155,7 +318,7 @@ fn text(pointer: *const std::ffi::c_char) -> String {
 }
 
 /// Runs until the tray drops its end of `commands`.
-pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)) -> Result<(), String> {
+pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) -> Result<(), String> {
     unsafe {
         // Without these, SDL ignores controllers while another window is in front.
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, c"1".as_ptr());
@@ -169,6 +332,13 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
     let mut vibrator = Vibrator::new(config.vibration);
     let mut engine = Engine::new(config, Windows::new(steps));
     let mut pads: HashMap<SDL_JoystickID, Pad> = HashMap::new();
+    let mut mirror = Mirror {
+        show,
+        open: false,
+        next: Instant::now(),
+        pad: None,
+        sent: Default::default(),
+    };
     #[cfg(feature = "simulate")]
     simulate();
 
@@ -188,6 +358,15 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
                 log!("vibration: {settings:?}");
                 vibrator.set(settings);
             }
+            Ok(Command::WindowOpened) => {
+                mirror.open = true;
+                mirror.sent = Default::default();
+                pads.values().for_each(|p| p.sense_motion(true));
+            }
+            Ok(Command::WindowClosed) => {
+                mirror.open = false;
+                pads.values().for_each(|p| p.sense_motion(false));
+            }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => break,
         }
@@ -205,16 +384,20 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
                         continue;
                     };
                     let name = text(unsafe { SDL_GetGamepadName(handle.as_ptr()) });
-                    log!("connected: {name}");
-                    pads.insert(
-                        id,
-                        Pad {
-                            handle,
-                            name,
-                            pulled: [false; 2],
-                        },
+                    let motion = unsafe { SDL_GamepadHasSensor(handle.as_ptr(), SDL_SENSOR_ACCEL) };
+                    log!(
+                        "connected: {name}, motion sensor: {}",
+                        if motion { "yes" } else { "no" }
                     );
-                    report(connected(&pads));
+                    let pad = Pad {
+                        handle,
+                        name,
+                        kind: kind(handle.as_ptr()),
+                        motion,
+                        pulled: [false; 2],
+                    };
+                    pad.sense_motion(mirror.open);
+                    pads.insert(id, pad);
                 }
                 SDL_EVENT_GAMEPAD_REMOVED => {
                     let id = unsafe { event.gdevice.which };
@@ -222,7 +405,6 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
                         log!("disconnected: {}", pad.name);
                         engine.disconnect(id.0);
                         unsafe { SDL_CloseGamepad(pad.handle.as_ptr()) };
-                        report(connected(&pads));
                     }
                 }
                 SDL_EVENT_GAMEPAD_BUTTON_DOWN | SDL_EVENT_GAMEPAD_BUTTON_UP => {
@@ -231,6 +413,7 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
                         continue;
                     };
                     if b.down {
+                        mirror.pad = Some(b.which);
                         engine.press(b.which.0, name, now);
                     } else {
                         engine.release(b.which.0, name);
@@ -253,6 +436,7 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
         }
         engine.tick(now);
         vibrator.update(now, engine.config(), engine.output.paused, &pads);
+        mirror.update(now, &pads, &mut engine, vibrator.shown);
         thread::sleep(POLL);
     }
 
@@ -264,10 +448,6 @@ pub fn read(config: Config, commands: Receiver<Command>, report: &dyn Fn(Status)
         SDL_Quit();
     }
     Ok(())
-}
-
-fn connected(pads: &HashMap<SDL_JoystickID, Pad>) -> Status {
-    Status::Connected(pads.values().map(|p| p.name.clone()).collect())
 }
 
 #[cfg(feature = "simulate")]

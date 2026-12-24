@@ -25,6 +25,9 @@ pub fn in_front(config: &Config) -> Option<String> {
         return None;
     }
     let app = program(window);
+    if app.is_some() && app == own_program() {
+        return None;
+    }
     let listed = |list: &[String]| {
         app.as_ref()
             .is_some_and(|app| list.iter().any(|l| l.eq_ignore_ascii_case(app)))
@@ -34,6 +37,16 @@ pub fn in_front(config: &Config) -> Option<String> {
     let game = listed(&config.games)
         || !desktop && !listed(&config.video_apps) && (covers_screen(window) || exclusive_full_screen());
     game.then(|| app.unwrap_or_else(|| "an unknown program".into()))
+}
+
+fn own_program() -> Option<String> {
+    Some(
+        std::env::current_exe()
+            .ok()?
+            .file_name()?
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// The program file of a window, such as "chrome.exe".

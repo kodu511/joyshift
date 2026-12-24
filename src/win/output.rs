@@ -27,6 +27,8 @@ const BRIGHTNESS_STEP: i32 = 10;
 pub struct Windows {
     pub brightness: SyncSender<i32>,
     pub paused: bool,
+    /// Actions since the window last asked, for it to show.
+    pub done: Vec<String>,
     /// Alt stays down while the window switcher is open.
     alt_down: bool,
 }
@@ -36,8 +38,14 @@ impl Windows {
         Self {
             brightness,
             paused: false,
+            done: vec![],
             alt_down: false,
         }
+    }
+
+    fn note(&mut self, action: &Action) {
+        log!("action: {action}");
+        self.done.push(action.to_string());
     }
 
     fn change_brightness(&self, step: i32) {
@@ -48,7 +56,7 @@ impl Windows {
 
 impl Output for Windows {
     fn run(&mut self, action: &Action) {
-        log!("action: {action:?}");
+        self.note(action);
         match action {
             Action::PlayPause => press(&[VK_MEDIA_PLAY_PAUSE]),
             Action::NextTrack => press(&[VK_MEDIA_NEXT_TRACK]),
@@ -67,7 +75,11 @@ impl Output for Windows {
     }
 
     fn switch_window(&mut self, forward: bool) {
-        log!("action: switch window, forward: {forward}");
+        self.note(if forward {
+            &Action::NextWindow
+        } else {
+            &Action::PreviousWindow
+        });
         if !self.alt_down {
             send(&[key(VK_MENU, false)]);
             self.alt_down = true;
