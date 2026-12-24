@@ -57,7 +57,6 @@ export const light = {
   meter: new THREE.Vector2(), // how far each grip fills with light, one for each motor
   on: { value: 0 }, // 1 while a controller is connected
   accent: { value: new THREE.Color('#2cc8c8') }, // the wave color
-  grid: true, // whether tiles light up one by one, or the light is soft
 };
 let waves = [];
 /** Sends a ring of light through the grid from a spot on the controller. */
@@ -75,7 +74,7 @@ export function stepLight(dt) {
   skin.draw(waves, x + y < 0.004 ? null : (px, py, tile) => {
     const side = px < 0 ? 0 : 1, out = Math.abs(px);
     if (out < 2.2 || !shown[side] || py > tops[side] + 0.5) return 0;
-    return (1 - smooth(tops[side] - 1.4, tops[side] + 0.5, py + (light.grid ? noise[tile] : 0.5) * 1.1)) * smooth(2.2, 4.4, out) * shown[side] * (light.grid ? 0.2 + 0.55 * noise[tile] : 0.45);
+    return (1 - smooth(tops[side] - 1.4, tops[side] + 0.5, py + noise[tile] * 1.1)) * smooth(2.2, 4.4, out) * shown[side] * (0.2 + 0.55 * noise[tile]);
   });
   ground.draw(waves.map(w => ({ ...w, at: [w.at[0], 0], tint: WHITE })));
   return waves.length > 0;
@@ -139,7 +138,7 @@ function bake(contacts) {
 }
 
 /** The shell. `contacts` are the controls on it: x, y, radius, and how dark the shadow around them is. */
-export function shellMaterial({ shell, areas, glow = '', paint: { shell: [color, roughness] }, spot, grid }, contacts) {
+export function shellMaterial({ shell, areas, paint: { shell: [color, roughness] }, spot }, contacts) {
   const halo = `
     vec2 l = p.xy - ${v2(spot.leftStick)}, r = p.xy - ${v2(spot.rightStick)};
     vec2 near = exp(-max(vec2(length(l), length(r)) - ${WELL.toFixed(2)}, 0.0) * 4.0) * step(0.2, p.z);`;
@@ -168,15 +167,14 @@ export function shellMaterial({ shell, areas, glow = '', paint: { shell: [color,
       vec3 base = diffuseColor.rgb;
       ${shell.color}
       base *= face.y * (1.0 - 0.8 * max(gap(rim, 0.014), gap(edge, 0.024) * step(0.05, rim)));
-      lit = ${grid ? 'lightOf(ivec2(floor(p.xy / CELL))).rgb * 1.2 * tile(p, soft) * open' : 'softLight(p.xy).rgb'};
+      lit = lightOf(ivec2(floor(p.xy / CELL))).rgb * 1.2 * tile(p, soft) * open;
       base *= 1.0 - 0.8 * min(max(lit.r, max(lit.g, lit.b)), 1.0); // color only shows when the paint gets darker
       diffuseColor.rgb = base;`,
     finish: shell.finish,
     glow: /* glsl */`
       totalEmissiveRadiance += lit;
       ${halo}
-      totalEmissiveRadiance += uAccent * dot(uRing, near) * 0.3;
-      ${glow}`,
+      totalEmissiveRadiance += uAccent * dot(uRing, near) * 0.3;`,
   });
 }
 

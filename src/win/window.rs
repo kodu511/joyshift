@@ -103,7 +103,6 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/dist/app.js")),
         "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../ui/dist/app.css")),
         "/xbox.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/xbox.bin")),
-        "/ps5.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/ps5.bin")),
         "/archivo.woff2" => ("font/woff2", include_bytes!("../../ui/dist/archivo.woff2")),
         _ => return None,
     })

@@ -4,7 +4,7 @@ Hold one controller button and use the others to control the PC. Written in Rust
 
 ## Use it
 
-1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, PS5 white or PS5 grid) and the color of the waves.
+1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid or dark grid) and the color of the waves.
 2. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |

@@ -59,17 +59,8 @@ const ICONS = {
   view: g => { g.lineWidth = 9; line([36, 74], [36, 38], [76, 38])(g); g.strokeRect(52, 54, 42, 36); },
   menu: g => { g.lineWidth = 11; [40, 64, 88].forEach(y => line([32, y], [96, y])(g)); },
   // JoyShift's own mark: two chevrons shifting up.
-  mute: g => { g.lineWidth = 11; line([40, 64], [88, 64])(g); },
   home: g => { g.lineWidth = 13; line([32, 66], [64, 36], [96, 66])(g); line([32, 96], [64, 66], [96, 96])(g); },
 };
-
-/** One arm of a D-pad in four pieces: it points at the middle, which is at 0, 0. */
-function arm() {
-  const s = new THREE.Shape(), w = 0.4, r = 0.13, end = 1.22;
-  s.moveTo(0, 0.3); s.lineTo(w, 0.72); s.lineTo(w, end - r); s.absarc(w - r, end - r, r, 0, Math.PI / 2);
-  s.lineTo(-w + r, end); s.absarc(-w + r, end - r, r, Math.PI / 2, Math.PI); s.lineTo(-w, 0.72); s.closePath();
-  return new THREE.ExtrudeGeometry(s, { depth: 0.55, bevelSize: 0.07, bevelThickness: 0.07, bevelOffset: -0.07, bevelSegments: 5, curveSegments: 10 }).translate(0, 0, -0.4);
-}
 
 /** Builds one of the LOOKS. */
 export function buildPad(look, shapes) {
@@ -82,7 +73,7 @@ export function buildPad(look, shapes) {
   shadowed(shapes.body, shellMaterial(look, [
     ...Object.values(offsets).map(([x, y]) => [SPOT.face[0] + x, SPOT.face[1] + y, BUTTON]),
     [...SPOT.view, 0.27, 0.45], [...SPOT.menu, 0.27, 0.45], [...SPOT.leftStick, WELL, 0.3], [...SPOT.rightStick, WELL, 0.3],
-    look.dish ? [...SPOT.dpad, look.dish, 0.3] : [...SPOT.dpad, look.grid ? 1.2 : 1.02, 0.4],
+    [...SPOT.dpad, look.dish, 0.3],
   ]));
 
   /** Every input: where its label points, how it moves, and what lights up. */
@@ -108,22 +99,17 @@ export function buildPad(look, shapes) {
     add(name, { spot: at.position.clone().add(new THREE.Vector3(...LEAD[name], 0.2)), lit: [cap], mark: mark(g, 0.86, 0.385, paint.buttonMark), color: FACE[name], move: v => { g.position.z = -0.2 * v; } });
   }
 
-  // Small middle buttons. Windows cannot see the last one, so it never moves.
-  const upright = look.split ? Math.PI / 2 : 0; // tall and narrow on the PS5 style
-  for (const [name, w, h, size, seen] of [['view', 0.6, 0.5, 0.36, true], ['menu', 0.6, 0.5, 0.34, true], ['mute', 0.62, 0.26, 0.4]]) {
-    if (!SPOT[name]) continue;
+  // Small middle buttons
+  for (const [name, size] of [['view', 0.36], ['menu', 0.34]]) {
     const at = seat(SPOT[name]), g = new THREE.Group(); at.add(g);
-    const slim = seen && look.split, cap = shadowed(slim ? pill(0.72, 0.36, 0.1) : pill(w, h, 0.1), satin(name === 'mute' ? paint.home : paint.small), g);
-    if (slim) cap.rotation.z = upright + (name === 'view' ? 0.16 : -0.16);
-    const icon = mark(g, slim ? 0.3 : size, 0.106, name === 'mute' ? paint.homeMark : paint.smallMark, ICONS[name]);
-    if (seen) add(name, { spot: at.position.clone().add(new THREE.Vector3((name === 'view' ? -1 : 1) * (slim ? 0.18 : 0.3), 0, 0.1)), lit: [cap], mark: icon, move: v => { g.position.z = -0.07 * v; } });
+    const cap = shadowed(pill(0.6, 0.5, 0.1), satin(paint.small), g), icon = mark(g, size, 0.106, paint.smallMark, ICONS[name]);
+    add(name, { spot: at.position.clone().add(new THREE.Vector3(name === 'view' ? -0.3 : 0.3, 0, 0.1)), lit: [cap], mark: icon, move: v => { g.position.z = -0.07 * v; } });
   }
 
   // The round button
   {
     const at = seat(SPOT.home), g = new THREE.Group(); at.add(g);
-    if (!look.split) shadowed(new THREE.TorusGeometry(0.56, 0.045, 16, 72), silver(), at).position.z = 0.02;
-    if (look.split) at.scale.setScalar(0.72);
+    shadowed(new THREE.TorusGeometry(0.56, 0.045, 16, 72), silver(), at).position.z = 0.02;
     const cap = shadowed(dome(0.52, 0.12, 0.035), satin(paint.home), g);
     add('home', { spot: at.position.clone(), lit: [cap], mark: mark(g, 0.62, 0.165, paint.homeMark, ICONS.home), move: v => { g.position.z = -0.09 * v; } });
   }
@@ -143,20 +129,15 @@ export function buildPad(look, shapes) {
     });
   }
 
-  // D-pad: one cross that leans toward the pressed side, or four separate pieces
+  // D-pad: one cross that leans toward the pressed side
   {
-    const at = seat(SPOT.dpad, look.cross ?? 0), whole = new THREE.Group(), piece = look.split && arm(); at.add(whole);
-    if (!look.split) shadowed(shapes.cross, satin(paint.cross), whole);
+    const at = seat(SPOT.dpad, look.cross), whole = new THREE.Group(); at.add(whole);
+    shadowed(shapes.cross, satin(paint.cross), whole);
     const lean = () => whole.rotation.set((parts.down.press.value - parts.up.press.value) * 0.12, (parts.right.press.value - parts.left.press.value) * 0.12, 0);
     for (const [name, dx, dy] of [['up', 0, 1], ['down', 0, -1], ['left', -1, 0], ['right', 1, 0]]) {
-      const turn = Math.atan2(-dx, dy), g = new THREE.Group(); g.rotation.z = turn; whole.add(g);
-      const cap = piece && shadowed(piece, satin(paint.cross), g);
       const arrow = new THREE.Mesh(new THREE.CircleGeometry(0.13, 3, Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, toneMapped: false, depthWrite: false }));
-      arrow.position.set(0, 0.86, piece ? 0.235 : 0.46); g.add(arrow);
-      add(name, {
-        spot: at.position.clone().add(new THREE.Vector3(dx * 1.05, dy * 1.05, 0.25)), arrow, lit: cap ? [cap] : [],
-        move: piece ? v => { g.position.z = -0.14 * v; } : lean,
-      });
+      arrow.position.set(dx * 0.86, dy * 0.86, 0.46); arrow.rotation.z = Math.atan2(-dx, dy); whole.add(arrow);
+      add(name, { spot: at.position.clone().add(new THREE.Vector3(dx * 1.05, dy * 1.05, 0.25)), arrow, move: lean });
     }
   }
 
@@ -198,7 +179,7 @@ export function buildPad(look, shapes) {
     },
 
     setKind(kind) {
-      const shapes = look.shapes || kind === 'playstation';
+      const shapes = kind === 'playstation';
       for (const name of ['a', 'b', 'x', 'y']) {
         const m = parts[name].mark.material; m.map?.dispose();
         m.map = symbol(shapes ? SHAPES[name] : letter(kind === 'nintendo' ? NINTENDO[name] : name.toUpperCase()));
@@ -280,7 +261,7 @@ export function buildPad(look, shapes) {
         for (const m of p.lit) { m.material.emissive.set(colorOf(name)); m.material.emissiveIntensity = p.glow * strength;
           m.userData.paint ??= m.material.color.clone(); m.material.color.copy(m.userData.paint).multiplyScalar(1 - 0.8 * p.glow); // darker paint keeps the light's color pure
         }
-        if (p.arrow) { p.arrow.material.opacity = p.glow; p.arrow.material.color.set(p.lit.length ? '#ffffff' : colorOf(name)); }
+        if (p.arrow) { p.arrow.material.opacity = p.glow; p.arrow.material.color.set(colorOf(name)); }
         if (p.mark) { p.rest ??= p.mark.material.color.clone(); p.mark.material.color.copy(p.rest).lerp(tmp.set('#ffffff'), p.glow); }
       }
     },
@@ -293,7 +274,6 @@ export function buildPad(look, shapes) {
       const m = light.meter, follow = (now, want) => now + (want - now) * (1 - Math.exp(-dt * (want > now ? 45 : 9)));
       m.set(follow(m.x, state.motors[0]), follow(m.y, state.motors[1]));
       light.on.value += (state.connected - light.on.value) * (1 - Math.exp(-dt * 6));
-      light.grid = !!look.grid;
     },
 
     /** True once nothing visible is moving. */

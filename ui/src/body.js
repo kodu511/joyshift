@@ -86,7 +86,7 @@ export function sculpt(look) {
     let d = shell(x, y, z);
     if (z > 0) {
       for (const [s, floor] of wells) d = carve(d, -disc(x, y, z, s, WELL, floor, 0.1), 0.13);
-      if (look.dish) d = carve(d, 5.4 - len(x - px, y - py, z - padHeight - 5.23), 0.1); // a shallow round dish for the D-pad
+      d = carve(d, 5.4 - len(x - px, y - py, z - padHeight - 5.23), 0.1); // a shallow round dish for the D-pad
     }
     return carve(d, -Math.max(shoulder(Math.abs(x), y, z) - 0.05, -shell(x, y, z) - 0.55), 0.13);
   }
