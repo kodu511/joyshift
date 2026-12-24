@@ -1,7 +1,7 @@
 // The JoyShift window. Rust sends what the controller does; this shows it.
 import * as THREE from 'three';
 import { buildPad } from './pad.js';
-import { light, stepWaves, studio } from './materials.js';
+import { ground, stepLight, studio } from './materials.js';
 import { fixedSteps } from './physics.js';
 import { loadShapes } from './shapes.js';
 
@@ -45,7 +45,7 @@ function describe(action) {
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('stage'), antialias: true, powerPreference: 'low-power' });
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping;
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(24, 1, 1, 120);
@@ -60,7 +60,7 @@ const wall = new THREE.ShaderMaterial({
     void main() {
       vec2 p = (vAt - vec2(0.5, 0.56)) * vec2(uSize.x / uSize.y, 1.15);
       float pool = exp(-dot(p, p) * 2.6), low = smoothstep(0.36, 0.0, vAt.y);
-      float rest = mix(0.135, 0.40, pool) - low * 0.045, dark = mix(0.055, 0.155, pool) - low * 0.015;
+      float rest = mix(0.10, 0.32, pool) - low * 0.035, dark = mix(0.055, 0.155, pool) - low * 0.015;
       float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
       gl_FragColor = vec4(vec3(mix(rest, dark, uDim) + noise / 200.0), 1.0); // the noise hides color bands
     }`,
@@ -72,8 +72,8 @@ scene.add(backdrop);
 const key = new THREE.DirectionalLight('#ffffff', 1.9);
 key.position.set(-7, 13, 17);
 key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
-key.shadow.radius = 4;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.radius = 2;
 key.shadow.bias = -0.0004;
 key.shadow.normalBias = 0.04;
 Object.assign(key.shadow.camera, { left: -10, right: 10, top: 9, bottom: -9, near: 5, far: 40 });
@@ -98,18 +98,12 @@ scene.add(pad.root);
 // The floor is a grid of dots. Beats roll across it as waves.
 const dots = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, toneMapped: false,
-  uniforms: { uWaves: light.waves, uDim: wall.uniforms.uDim, uLevel: { value: 0 } },
+  uniforms: { uGround: ground.map, uDim: wall.uniforms.uDim, uLevel: { value: 0 } },
   vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `varying vec2 vAt; uniform vec4 uWaves[8]; uniform float uDim, uLevel;
+  fragmentShader: `varying vec2 vAt; uniform sampler2D uGround; uniform float uDim, uLevel;
     void main() {
       vec2 cell = floor(vAt / 0.9) + 0.5, at = cell * 0.9;
-      float wave = 0.0;
-      for (int i = 0; i < 8; i++) {
-        vec4 w = uWaves[i];
-        if (w.w <= 0.0) continue;
-        float far = length(at - vec2(w.x, 0.0)) - w.z * 22.0;
-        wave += w.w * (far > 0.0 ? exp(-far * far * 0.6) : exp(far * 0.45)) * exp(-w.z * 2.4);
-      }
+      float wave = texelFetch(uGround, clamp(ivec2(cell - 0.5) + ivec2(50, 28), ivec2(0), ivec2(99, 55)), 0).r * 2.0;
       vec2 d = (vAt - at) / 0.9, soft = fwidth(vAt) / 0.9;
       float size = 0.07 + 0.16 * min(wave, 1.0);
       vec2 edge = 1.0 - smoothstep(vec2(size) - soft * 0.5, vec2(size) + soft * 0.5, abs(d));
@@ -124,7 +118,7 @@ scene.add(field);
 
 function resize() {
   const w = innerWidth, h = innerHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   // Leave room for the labels on both sides.
@@ -348,10 +342,10 @@ for (const type of ['pointerup', 'pointercancel']) $('stage').addEventListener(t
 // Drawing costs battery. It runs at 60 frames a second while something happens,
 // slows down while the controller only floats, and stops when nobody touches it.
 const LIVELY = 1000 / 60, FLOATING = 1000 / 30, FLOAT_FOR = 20000;
-let clock = 0, before = 0, due = 0, dim = 0, float = 0, touched = 0, drawing = false;
+let clock = 0, before = 0, due = 0, ready = false, dim = 0, float = 0, touched = 0, drawing = false;
 function wake() {
   touched = performance.now();
-  if (!drawing) { drawing = true; before = touched; due = 0; requestAnimationFrame(frame); }
+  if (!drawing && ready) { drawing = true; before = touched; due = 0; requestAnimationFrame(frame); }
 }
 const run = fixedSteps(dt => { clock += dt; pad.step(dt, clock, float); });
 
@@ -366,7 +360,7 @@ function frame(now) {
 
   const [low, high] = pad.state.motors;
   dots.uniforms.uLevel.value += (low - dots.uniforms.uLevel.value) * (1 - Math.exp(-dt * 14));
-  const rippling = stepWaves(dt);
+  const rippling = stepLight(dt);
   const wantDim = app.shifted ? 1 : 0;
   dim += (wantDim - dim) * (1 - Math.exp(-dt * 9));
   wall.uniforms.uDim.value = dim;
@@ -393,4 +387,6 @@ document.fonts.load('700 78px "Archivo Variable"').finally(() => {
   resize(); addEventListener('resize', resize);
   refresh();
   send({ type: 'ready' });
+  // The graphics chip needs a moment to prepare. Start moving only then, so that the entrance is seen.
+  renderer.compileAsync(scene, camera).then(() => { ready = true; wake(); });
 });

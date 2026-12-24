@@ -112,7 +112,7 @@ export function buildPad(shapes) {
   }
 
   // Sticks, each in a ring that can glow
-  const cap = smoothTurned([[1.02, -0.5], [0.8, -0.32], [0.62, -0.1], [0.58, 0.14], [0.66, 0.28], [0.84, 0.35], [0.94, 0.44], [0.96, 0.6], [0.9, 0.73], [0.79, 0.77], [0.71, 0.73], [0.62, 0.66], [0.32, 0.6], [0, 0.585]], 120, 160);
+  const cap = smoothTurned([[1.02, -0.5], [0.8, -0.32], [0.62, -0.1], [0.58, 0.14], [0.66, 0.28], [0.84, 0.35], [0.94, 0.44], [0.96, 0.6], [0.9, 0.73], [0.79, 0.77], [0.71, 0.73], [0.62, 0.66], [0.32, 0.6], [0, 0.585]], 56, 96);
   const ring = turned([[0.78, -0.5], [0.9, -0.42], [1.16, -0.1], [1.235, -0.02], [WELL + 0.02, -0.035]], 128);
   for (const [name, spot, slot] of [['ls', SPOT.leftStick, 'x'], ['rs', SPOT.rightStick, 'y']]) {
     const at = seat(spot, 0, 0.6);
@@ -134,9 +134,7 @@ export function buildPad(shapes) {
     for (const [name, dx, dy] of [['up', 0, 1], ['down', 0, -1], ['left', -1, 0], ['right', 1, 0]]) {
       const arrow = new THREE.Mesh(new THREE.CircleGeometry(0.13, 3, Math.PI / 2), new THREE.MeshBasicMaterial({ color: SIGNAL, transparent: true, opacity: 0, toneMapped: false, depthWrite: false }));
       arrow.position.set(dx * 0.86, dy * 0.86, 0.46); arrow.rotation.z = Math.atan2(-dx, dy); g.add(arrow);
-      const lamp = new THREE.PointLight(SIGNAL, 0, 2.2, 1.6);
-      lamp.position.set(dx * 0.95, dy * 0.95, 0.85); g.add(lamp);
-      add(name, { spot: at.position.clone().add(new THREE.Vector3(dx * 1.05, dy * 1.05, 0.25)), lamp, arrow, color: SIGNAL, move: lean });
+      add(name, { spot: at.position.clone().add(new THREE.Vector3(dx * 1.05, dy * 1.05, 0.25)), arrow, color: SIGNAL, move: lean });
     }
   }
 
@@ -240,20 +238,20 @@ export function buildPad(shapes) {
         for (const m of p.lit) { m.material.emissive.set(p.color); m.material.emissiveIntensity = p.glow * strength;
           m.userData.paint ??= m.material.color.clone(); m.material.color.copy(m.userData.paint).multiplyScalar(1 - 0.8 * p.glow); // darker paint keeps the light's color pure
         }
-        if (p.lamp) { p.lamp.intensity = p.glow * 3.5; p.arrow.material.opacity = p.glow; }
+        if (p.arrow) p.arrow.material.opacity = p.glow;
         if (p.mark) { p.rest ??= p.mark.material.color.clone(); p.mark.material.color.copy(p.rest).lerp(tmp.set('#ffffff'), p.glow); }
       }
       const reach = t => Math.min(1, Math.hypot(t[0].value, t[1].value));
       // A ring glows as its stick moves. The grips show what each motor does.
       light.ring.value.set(reach(parts.ls.tilt), reach(parts.rs.tilt));
-      const m = light.meter.value, follow = (now, want) => now + (want - now) * (1 - Math.exp(-dt * (want > now ? 45 : 9)));
+      const m = light.meter, follow = (now, want) => now + (want - now) * (1 - Math.exp(-dt * (want > now ? 45 : 9)));
       m.set(follow(m.x, state.motors[0]), follow(m.y, state.motors[1]));
     },
 
     /** True once nothing visible is moving. */
     still() {
       const quiet = s => Math.abs(s.speed) < 0.002 && Math.abs(s.target - s.value) < 0.0006;
-      return !state.motors[0] && !state.motors[1] && light.meter.value.length() < 0.004 && !state.drag && Object.values(pose).every(quiet)
+      return !state.motors[0] && !state.motors[1] && light.meter.length() < 0.004 && !state.drag && Object.values(pose).every(quiet)
         && Object.values(parts).every(p => quiet(p.press) && Math.abs(p.glow - (p.analog ? p.press.value : +p.down)) < 0.004 && (p.tilt ?? []).every(quiet));
     },
   };

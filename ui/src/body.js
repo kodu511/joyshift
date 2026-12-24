@@ -169,8 +169,8 @@ function mesh(field, min, max, step) {
   return g;
 }
 
-export const bodyShape = () => mesh(body, [-8.4, -7.4, -4.6], [8.4, 4.7, 2], 0.08);
+export const bodyShape = () => mesh(body, [-8.4, -7.4, -4.6], [8.4, 4.7, 2], 0.1);
 // Right-hand versions. The left ones are mirrored.
-export const bumperShape = () => mesh(bumper, [2.6, 1.4, -1.8], [7.6, 4.6, 0.6], 0.05);
-export const triggerShape = () => mesh(trigger, [3.0, 0.6, -3.2], [6.8, 4.4, -1.1], 0.045);
-export const crossShape = () => mesh(cross, [-1.4, -1.4, -0.6], [1.4, 1.4, 0.6], 0.035);
+export const bumperShape = () => mesh(bumper, [2.6, 1.4, -1.8], [7.6, 4.6, 0.6], 0.065);
+export const triggerShape = () => mesh(trigger, [3.0, 0.6, -3.2], [6.8, 4.4, -1.1], 0.06);
+export const crossShape = () => mesh(cross, [-1.4, -1.4, -0.6], [1.4, 1.4, 0.6], 0.045);
