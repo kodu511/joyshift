@@ -1,0 +1,6 @@
+/target
+config.json
+joyshift-log.txt
+*.exe
+remote-log*.txt
+joyshift-log*.txt
