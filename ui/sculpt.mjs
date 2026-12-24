@@ -2,7 +2,7 @@
 // the window opens without waiting for them. src/shapes.js reads the result.
 import { writeFileSync } from 'node:fs';
 import { sculpt } from './src/body.js';
-import { LOOKS } from './src/looks.js';
+import { FORMS } from './src/looks.js';
 import { SCALE } from './src/shapes.js';
 
 const pack = g => {
@@ -14,7 +14,7 @@ const pack = g => {
     Uint32Array.from(g.index.array),
   ];
 };
-for (const look of LOOKS) {
-  const parts = sculpt(look).shapes().flatMap(pack);
-  writeFileSync(`dist/${look.id}.bin`, Buffer.concat(parts.map(a => Buffer.from(a.buffer))));
+for (const [name, form] of Object.entries(FORMS)) {
+  const parts = sculpt(form).shapes().flatMap(pack);
+  writeFileSync(`dist/${name}.bin`, Buffer.concat(parts.map(a => Buffer.from(a.buffer))));
 }

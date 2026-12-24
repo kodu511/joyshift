@@ -60,8 +60,6 @@ const ICONS = {
   menu: g => { g.lineWidth = 11; [40, 64, 88].forEach(y => line([32, y], [96, y])(g)); },
   // JoyShift's own mark: two chevrons shifting up.
   mute: g => { g.lineWidth = 11; line([40, 64], [88, 64])(g); },
-  turbo: g => { g.beginPath(); g.arc(64, 64, 25, 0, 7); g.stroke(); },
-  macro: line([32, 94], [32, 36], [64, 72], [96, 36], [96, 94]),
   home: g => { g.lineWidth = 13; line([32, 66], [64, 36], [96, 66])(g); line([32, 96], [64, 66], [96, 96])(g); },
 };
 
@@ -84,8 +82,7 @@ export function buildPad(look, shapes) {
   shadowed(shapes.body, shellMaterial(look, [
     ...Object.values(offsets).map(([x, y]) => [SPOT.face[0] + x, SPOT.face[1] + y, BUTTON]),
     [...SPOT.view, 0.27, 0.45], [...SPOT.menu, 0.27, 0.45], [...SPOT.leftStick, WELL, 0.3], [...SPOT.rightStick, WELL, 0.3],
-    look.dish ? [...SPOT.dpad, look.dish, 0.3] : [...SPOT.dpad, 1.02, 0.4],
-    ...['turbo', 'macro'].filter(n => SPOT[n]).map(n => [...SPOT[n], 0.2, 0.4]),
+    look.dish ? [...SPOT.dpad, look.dish, 0.3] : [...SPOT.dpad, look.grid ? 1.2 : 1.02, 0.4],
   ]));
 
   /** Every input: where its label points, how it moves, and what lights up. */
@@ -111,9 +108,9 @@ export function buildPad(look, shapes) {
     add(name, { spot: at.position.clone().add(new THREE.Vector3(...LEAD[name], 0.2)), lit: [cap], mark: mark(g, 0.86, 0.385, paint.buttonMark), color: FACE[name], move: v => { g.position.z = -0.2 * v; } });
   }
 
-  // Small middle buttons. Windows cannot see the last three, so they never move.
+  // Small middle buttons. Windows cannot see the last one, so it never moves.
   const upright = look.split ? Math.PI / 2 : 0; // tall and narrow on the PS5 style
-  for (const [name, w, h, size, seen] of [['view', 0.6, 0.5, 0.36, true], ['menu', 0.6, 0.5, 0.34, true], ['turbo', 0.74, 0.38, 0.32], ['macro', 0.74, 0.38, 0.38], ['mute', 0.62, 0.26, 0.4]]) {
+  for (const [name, w, h, size, seen] of [['view', 0.6, 0.5, 0.36, true], ['menu', 0.6, 0.5, 0.34, true], ['mute', 0.62, 0.26, 0.4]]) {
     if (!SPOT[name]) continue;
     const at = seat(SPOT[name]), g = new THREE.Group(); at.add(g);
     const slim = seen && look.split, cap = shadowed(slim ? pill(0.72, 0.36, 0.1) : pill(w, h, 0.1), satin(name === 'mute' ? paint.home : paint.small), g);
@@ -134,9 +131,9 @@ export function buildPad(look, shapes) {
   // Sticks, each in a ring that can glow
   const cap = smoothTurned([[1.02, -0.5], [0.8, -0.32], [0.62, -0.1], [0.58, 0.14], [0.66, 0.28], [0.84, 0.35], [0.94, 0.44], [0.96, 0.6], [0.9, 0.73], [0.79, 0.77], [0.71, 0.73], [0.62, 0.66], [0.32, 0.6], [0, 0.585]], 56, 96);
   const ring = turned([[0.78, -0.5], [0.9, -0.42], [1.16, -0.1], [1.235, -0.02], [WELL + 0.02, -0.035]], 128);
-  for (const [name, spot, slot, turn] of [['ls', SPOT.leftStick, 'x', 0], ['rs', SPOT.rightStick, 'y', 2]]) {
+  for (const [name, spot, slot] of [['ls', SPOT.leftStick, 'x'], ['rs', SPOT.rightStick, 'y']]) {
     const at = seat(spot, 0, 0.6);
-    shadowed(ring, ringMaterial(look, slot, turn), at).castShadow = false;
+    shadowed(ring, ringMaterial(look, slot), at).castShadow = false;
     const g = new THREE.Group(); g.position.z = -0.2; at.add(g);
     const top = shadowed(cap, stickMaterial(paint.stick), g);
     const tilt = [new Spring(520, 11), new Spring(520, 11)];

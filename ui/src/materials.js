@@ -55,7 +55,6 @@ const noise = Float32Array.from({ length: 120 * 90 }, () => Math.random());
 export const light = {
   ring: { value: new THREE.Vector2() }, // glow around the left and right stick
   meter: new THREE.Vector2(), // how far each grip fills with light, one for each motor
-  time: { value: 0 },
   on: { value: 0 }, // 1 while a controller is connected
   accent: { value: new THREE.Color('#2cc8c8') }, // the wave color
   grid: true, // whether tiles light up one by one, or the light is soft
@@ -84,20 +83,19 @@ export function stepLight(dt) {
 const WHITE = new THREE.Color('#fff');
 
 const SHARED = /* glsl */`
-  uniform vec2 uRing; uniform float uTime, uOn; uniform vec3 uAccent; uniform sampler2D uSkin;
+  uniform vec2 uRing; uniform float uOn; uniform vec3 uAccent; uniform sampler2D uSkin;
   vec4 lightOf(ivec2 tile) { // color, and how far the wave lifts the shell
      return texelFetch(uSkin, clamp(tile + ivec2(60, 48), ivec2(0), ivec2(119, 89)), 0) * 2.0;
   }
   vec4 softLight(vec2 p) { // blended between tiles
     vec2 q = p / ${CELL} - 0.5, f = fract(q); ivec2 i = ivec2(floor(q));
     return mix(mix(lightOf(i), lightOf(i + ivec2(1, 0)), f.x), mix(lightOf(i + ivec2(0, 1)), lightOf(i + ivec2(1, 1)), f.x), f.y);
-  }
-  vec3 rainbow(float angle) { return pow(0.5 + 0.5 * cos(angle + uTime * 0.35 + vec3(0.0, -2.1, 2.1)), vec3(1.9)) * vec3(1.0, 0.86, 1.05); }`;
+  }`;
 
 /** Adds per-pixel code to a physical material. `p` is the point on the part, in its own space. */
 function detail(material, { declare = '', color = '', finish = '', height = '0.0', glow = '', swell = false, uniforms = {} }) {
   material.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, { uRing: light.ring, uSkin: skin.map, uTime: light.time, uOn: light.on, uAccent: light.accent }, uniforms);
+    Object.assign(shader.uniforms, { uRing: light.ring, uSkin: skin.map, uOn: light.on, uAccent: light.accent }, uniforms);
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nvarying vec3 vSpot, vSide;\n${swell ? SHARED : ''}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSpot = position; vSide = normal;${swell ? 'transformed += normal * min(softLight(position.xy).a, 1.0) * 0.11;' : ''}`);
     shader.fragmentShader = shader.fragmentShader
@@ -141,10 +139,10 @@ function bake(contacts) {
 }
 
 /** The shell. `contacts` are the controls on it: x, y, radius, and how dark the shadow around them is. */
-export function shellMaterial({ shell, paint: { shell: [color, roughness] }, spot, grid, rainbow }, contacts) {
+export function shellMaterial({ shell, areas, glow = '', paint: { shell: [color, roughness] }, spot, grid }, contacts) {
   const halo = `
     vec2 l = p.xy - ${v2(spot.leftStick)}, r = p.xy - ${v2(spot.rightStick)};
-    vec2 near = exp(-max(vec2(length(l), length(r)) - ${WELL.toFixed(2)}, 0.0) * ${rainbow ? '3.2' : '4.0'}) * step(0.2, p.z);`;
+    vec2 near = exp(-max(vec2(length(l), length(r)) - ${WELL.toFixed(2)}, 0.0) * 4.0) * step(0.2, p.z);`;
   return detail(paint({ color, roughness }), {
     swell: true, uniforms: { uFace: { value: bake(contacts) } },
     declare: /* glsl */`
@@ -159,7 +157,8 @@ export function shellMaterial({ shell, paint: { shell: [color, roughness] }, spo
         vec2 g = abs(fract(flatten(p) / CELL) - 0.5), q = max(g - 0.27, 0.0);
         return 1.0 - smoothstep(0.13 - blur, 0.13 + blur, length(q));
       }
-      ${shell.declare}`,
+      float box(vec2 p, vec2 size, float r) { vec2 q = abs(p) - size + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+      ${areas}`,
     height: shell.height,
     color: /* glsl */`
       rim = panel(p); edge = back(p);
@@ -169,27 +168,21 @@ export function shellMaterial({ shell, paint: { shell: [color, roughness] }, spo
       vec3 base = diffuseColor.rgb;
       ${shell.color}
       base *= face.y * (1.0 - 0.8 * max(gap(rim, 0.014), gap(edge, 0.024) * step(0.05, rim)));
-      ${grid ? 'lit = lightOf(ivec2(floor(p.xy / CELL))).rgb * 1.2 * tile(p, soft) * open;' : `
-        lit = softLight(p.xy).rgb;
-        base *= 1.0 - 0.8 * min(max(lit.r, max(lit.g, lit.b)), 1.0); // on light paint, color only shows when the paint gets darker`}
-      ${rainbow ? `${halo} base *= 1.0 - 0.55 * uOn * (near.x + near.y);` : ''}
+      lit = ${grid ? 'lightOf(ivec2(floor(p.xy / CELL))).rgb * 1.2 * tile(p, soft) * open' : 'softLight(p.xy).rgb'};
+      base *= 1.0 - 0.8 * min(max(lit.r, max(lit.g, lit.b)), 1.0); // color only shows when the paint gets darker
       diffuseColor.rgb = base;`,
     finish: shell.finish,
     glow: /* glsl */`
       totalEmissiveRadiance += lit;
       ${halo}
-      ${rainbow
-        ? 'totalEmissiveRadiance += (rainbow(atan(l.y, l.x)) * near.x * (1.0 + uRing.x) + rainbow(atan(r.y, r.x) + 2.0) * near.y * (1.0 + uRing.y)) * 0.62 * uOn;'
-        : 'totalEmissiveRadiance += uAccent * dot(uRing, near) * 0.3;'}
-      ${shell.glow ?? ''}`,
+      totalEmissiveRadiance += uAccent * dot(uRing, near) * 0.3;
+      ${glow}`,
   });
 }
 
-/** The ring under a stick. It glows as the stick moves, or always, in the colors of the rainbow. */
-export const ringMaterial = ({ rainbow, paint: { ring } }, slot, turn) => detail(paint({ color: ring, roughness: 0.3 }), {
-  glow: rainbow
-    ? `totalEmissiveRadiance += (rainbow(atan(p.y, p.x) + ${turn.toFixed(1)}) * 1.7 + 0.04) * uOn * (1.0 + uRing.${slot});`
-    : `totalEmissiveRadiance += uAccent * uRing.${slot} * 0.9;`,
+/** The ring under a stick. It glows as the stick moves. */
+export const ringMaterial = ({ paint: { ring } }, slot) => detail(paint({ color: ring, roughness: 0.3 }), {
+  glow: `totalEmissiveRadiance += uAccent * uRing.${slot} * 0.9;`,
 });
 
 /** Rubber stick caps, with a fine diamond grip around the rim. */

@@ -5,7 +5,7 @@ export const SCALE = 3200; // positions are stored as whole numbers, this many t
 
 /** For each part: vertex and index counts, positions, normals, triangle corners. */
 export async function loadShapes(look) {
-  const data = await (await fetch(look.id + '.bin')).arrayBuffer();
+  const data = await (await fetch(look.form + '.bin')).arrayBuffer();
   let at = 0;
   const take = (Kind, count) => { const a = new Kind(data, at, count); at += a.byteLength; return a; };
   const read = () => {

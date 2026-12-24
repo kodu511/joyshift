@@ -306,6 +306,7 @@ $('looks').append(...LOOKS.map(look => {
   path.setAttribute('fill-rule', 'evenodd');
   path.setAttribute('d', 'M' + outlineOf(look).filter((_, i) => i % 5 === 0).map(([x, y]) => `${x.toFixed(2)} ${(-y).toFixed(2)}`).join('L') + 'z' + hole(l, 1.25) + hole(r, 1.25)
     + `M${d[0] - 0.35} ${-d[1] - 1.1}h.7v.75h.75v.7h-.75v.75h-.7v-.75h-.75v-.7h.75z`);
+  svg.style.setProperty('--paint', look.paint.shell[0]);
   svg.append(path);
   return svg;
 }));
@@ -428,7 +429,6 @@ function frame(now) {
   if (float < 0.002 && (resting || calm.matches)) float = 0;
   run(dt);
   pad.draw(dt); pad.glow(dt);
-  light.time.value = clock;
   if (leaving) {
     leaving.draw(dt);
     if (Math.abs(leaving.pose.x.value) > 20) { scene.remove(leaving.root); leaving = null; }

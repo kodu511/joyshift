@@ -134,6 +134,7 @@ fn default_file() -> File {
         "PotPlayerMini64.exe",
         "Spotify.exe",
         "Microsoft.Media.Player.exe",
+        "ChatGPT.exe",
         "ApplicationFrameHost.exe",
     ];
     File {
