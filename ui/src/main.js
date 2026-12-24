@@ -1,9 +1,12 @@
 // The JoyShift window. Rust sends what the controller does; this shows it.
 import * as THREE from 'three';
+import { outlineOf } from './body.js';
+import { LOOKS } from './looks.js';
 import { buildPad } from './pad.js';
-import { ground, stepLight, studio } from './materials.js';
+import { ground, light, stepLight, studio } from './materials.js';
 import { fixedSteps } from './physics.js';
 import { loadShapes } from './shapes.js';
+import { Slider } from './slider.js';
 
 const $ = id => document.getElementById(id);
 const send = message => window.ipc?.postMessage(JSON.stringify(message));
@@ -92,15 +95,42 @@ const floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicM
 floor.rotation.x = -Math.PI / 2; floor.position.y = FLOOR;
 scene.add(floor);
 
-const pad = buildPad(await loadShapes());
+// Settings that only matter to this window stay with it.
+const remember = (name, value) => { try { localStorage.setItem(name, value); } catch { /* it starts fresh next time */ } };
+const recall = name => { try { return localStorage.getItem(name); } catch { return null; } };
+
+const built = {};
+/** Each look is built when it is first needed. */
+const build = look => built[look.id] ??= loadShapes(look).then(shapes => buildPad(look, shapes));
+let wanted = LOOKS.find(l => l.id === recall('look')) ?? LOOKS.find(l => l.id === 'dark');
+/** The controller on screen, and the one that is on its way out. */
+let pad = await build(wanted), leaving = null;
 scene.add(pad.root);
+
+async function changeLook(look) {
+  const from = Math.sign(LOOKS.indexOf(look) - LOOKS.indexOf(pad.look));
+  wanted = look;
+  remember('look', look.id);
+  $('look-name').textContent = look.name;
+  const next = await build(look);
+  next.setKind(app.kind);
+  await renderer.compileAsync(next.root, camera, scene);
+  if (wanted !== look || pad === next) return; // changed again in the meantime
+  if (leaving) scene.remove(leaving.root);
+  leaving = pad; pad = next;
+  pad.follow(leaving, from || 1);
+  leaving.state.away = -(from || 1); leaving.state.motors = [0, 0]; leaving.state.drag = null;
+  scene.add(pad.root);
+  writeLabels(); refresh();
+}
 
 // The floor is a grid of dots. Beats roll across it as waves.
 const dots = new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, toneMapped: false,
-  uniforms: { uGround: ground.map, uDim: wall.uniforms.uDim, uLevel: { value: 0 } },
+  uniforms: { uGround: ground.map, uDim: wall.uniforms.uDim, uLevel: { value: 0 }, uAccent: light.accent },
   vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `varying vec2 vAt; uniform sampler2D uGround; uniform float uDim, uLevel;
+  fragmentShader: `varying vec2 vAt; uniform sampler2D uGround; uniform float uDim, uLevel; uniform vec3 uAccent;
+    vec3 shown(vec3 c) { return pow(c, vec3(1.0 / 2.2)); } // this material writes screen colors directly
     void main() {
       vec2 cell = floor(vAt / 0.9) + 0.5, at = cell * 0.9;
       float wave = texelFetch(uGround, clamp(ivec2(cell - 0.5) + ivec2(50, 28), ivec2(0), ivec2(99, 55)), 0).r * 2.0;
@@ -109,7 +139,7 @@ const dots = new THREE.ShaderMaterial({
       vec2 edge = 1.0 - smoothstep(vec2(size) - soft * 0.5, vec2(size) + soft * 0.5, abs(d));
       float away = exp(-dot(vAt * vec2(0.055, 0.085), vAt * vec2(0.055, 0.085)));
       float spread = min(1.0, size * 2.0 / max(soft.x, soft.y)); // dots smaller than a pixel fade
-      gl_FragColor = vec4(vec3(1.0), smoothstep(-7.0, -0.5, vAt.y) * edge.x * edge.y * spread * away * min(1.0, 0.13 + wave * 0.9 + uLevel * 0.25));
+      gl_FragColor = vec4(mix(vec3(1.0), shown(uAccent), min(1.0, wave * 2.5 + uLevel * 0.6)), smoothstep(-7.0, -0.5, vAt.y) * edge.x * edge.y * spread * away * min(1.0, 0.13 + wave * 0.9 + uLevel * 0.25));
     }`,
 });
 const field = new THREE.Mesh(new THREE.PlaneGeometry(90, 50), dots);
@@ -178,7 +208,7 @@ const elbowOf = side => side === 'left' ? 232 : innerWidth - 232;
 function placeLabels() {
   for (const names of [LEFT, RIGHT]) {
     const shown = names.filter(n => !labels[n].el.hidden), ends = Object.fromEntries(shown.map(n => [n, onScreen(n, front)]));
-    const top = 118, bottom = innerHeight - 128, gap = Math.min(66, (bottom - top) / Math.max(1, shown.length - 1));
+    const top = names === RIGHT ? 150 : 118, bottom = innerHeight - 128, gap = Math.min(66, (bottom - top) / Math.max(1, shown.length - 1));
     const start = (top + bottom) / 2 - gap * (shown.length - 1) / 2, y = i => start + gap * i;
     const length = (n, i) => Math.hypot(ends[n][0] - elbowOf(labels[n].side), ends[n][1] - y(i));
     // Swap pairs while that makes the lines shorter. The shortest set never crosses.
@@ -203,7 +233,7 @@ function drawLeads() {
     l.path.setAttribute('d', `M${from} ${l.y}H${elbow}L${x.toFixed(1)} ${y.toFixed(1)}`);
     l.dot.setAttribute('cx', x.toFixed(1)); l.dot.setAttribute('cy', y.toFixed(1));
     l.lead.classList.toggle('live', pad.parts[name].glow > 0.3);
-    l.lead.style.setProperty('--signal', pad.parts[name].color);
+    l.lead.style.setProperty('--signal', pad.parts[name].color ?? 'var(--accent)');
   }
 }
 
@@ -251,6 +281,47 @@ $('strength').addEventListener('input', () => changeVibration(false));
 $('strength').addEventListener('change', () => changeVibration(true));
 $('pause').addEventListener('click', () => { app.paused = !app.paused; send({ type: 'pause', on: app.paused }); refresh(); });
 $('edit').addEventListener('click', () => { app.editing = !app.editing; closeEditor(); app.actionUntil = 0; writeLabels(); refresh(); });
+
+// ---- Look and wave color ---------------------------------------------------
+
+// Green, teal, cyan, light blue: bright enough for the dark window, and close enough to suit each other.
+const COLORS = ['#3fdc8b', '#2ed3ae', '#33cbd6', '#4bb8f5', '#7aa8ff'].map(c => c.match(/\w\w/g).map(v => parseInt(v, 16)));
+function colorAt(place) {
+  const at = place * (COLORS.length - 1), i = Math.min(COLORS.length - 2, Math.floor(at));
+  return `rgb(${COLORS[i].map((v, k) => Math.round(v + (COLORS[i + 1][k] - v) * (at - i))).join(', ')})`;
+}
+function changeColor(place, done) {
+  const color = colorAt(place);
+  light.accent.value.set(color);
+  document.documentElement.style.setProperty('--accent', color);
+  if (done) remember('color', place);
+}
+const COLOR_WORDS = ['Green', 'Teal', 'Cyan', 'Light blue', 'Blue'];
+
+$('looks').append(...LOOKS.map(look => {
+  const { leftStick: l, rightStick: r, dpad: d } = look.spot, svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const hole = ([x, y], size) => `M${x - size} ${-y}a${size} ${size} 0 1 0 ${2 * size} 0a${size} ${size} 0 1 0 ${-2 * size} 0z`;
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.setAttribute('viewBox', '-8.6 -4.6 17.2 12'); svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('fill-rule', 'evenodd');
+  path.setAttribute('d', 'M' + outlineOf(look).filter((_, i) => i % 5 === 0).map(([x, y]) => `${x.toFixed(2)} ${(-y).toFixed(2)}`).join('L') + 'z' + hole(l, 1.25) + hole(r, 1.25)
+    + `M${d[0] - 0.35} ${-d[1] - 1.1}h.7v.75h.75v.7h-.75v.75h-.7v-.75h-.75v-.7h.75z`);
+  svg.append(path);
+  return svg;
+}));
+$('look-name').textContent = wanted.name;
+new Slider($('looks'), { stops: LOOKS.length, value: LOOKS.indexOf(wanted), calm, text: i => LOOKS[i].name, change: i => changeLook(LOOKS[i]) });
+const savedColor = Number(recall('color') ?? 0.42);
+new Slider($('color'), {
+  value: savedColor >= 0 && savedColor <= 1 ? savedColor : 0.42, calm, text: v => COLOR_WORDS[Math.round(v * 4)],
+  change(place, done) {
+    changeColor(place, done);
+    // Show the color where it will be used, but not faster than the eye can follow.
+    if (done || performance.now() - (this.shown ?? 0) > 260) { this.shown = performance.now(); pad.show(); }
+    wake();
+  },
+});
+changeColor(savedColor >= 0 && savedColor <= 1 ? savedColor : 0.42, false);
 
 // ---- Changing a button -----------------------------------------------------
 
@@ -347,7 +418,7 @@ function wake() {
   touched = performance.now();
   if (!drawing && ready) { drawing = true; before = touched; due = 0; requestAnimationFrame(frame); }
 }
-const run = fixedSteps(dt => { clock += dt; pad.step(dt, clock, float); });
+const run = fixedSteps(dt => { clock += dt; pad.step(dt, clock, float); leaving?.step(dt, clock, 0); });
 
 function frame(now) {
   if (now < due - 2) return requestAnimationFrame(frame);
@@ -356,7 +427,12 @@ function frame(now) {
   float += ((pad.state.connected && !resting && !calm.matches ? 1 : 0) - float) * (1 - Math.exp(-dt * 1.5));
   if (float < 0.002 && (resting || calm.matches)) float = 0;
   run(dt);
-  pad.draw(dt);
+  pad.draw(dt); pad.glow(dt);
+  light.time.value = clock;
+  if (leaving) {
+    leaving.draw(dt);
+    if (Math.abs(leaving.pose.x.value) > 20) { scene.remove(leaving.root); leaving = null; }
+  }
 
   const [low, high] = pad.state.motors;
   dots.uniforms.uLevel.value += (low - dots.uniforms.uLevel.value) * (1 - Math.exp(-dt * 14));
@@ -370,12 +446,12 @@ function frame(now) {
   const lift = pad.pose.y.value;
   floor.scale.set(22 + lift * 1.2, 7 + lift * 0.5, 1);
   floor.position.x = pad.pose.x.value;
-  floor.material.opacity = THREE.MathUtils.clamp(0.62 - lift * 0.07 + 0.1 * dim, 0, 1);
+  floor.material.opacity = THREE.MathUtils.clamp(0.62 - lift * 0.07 + 0.1 * dim - Math.abs(pad.pose.x.value) * 0.03, 0, 1);
   if (app.actionUntil && now > app.actionUntil) writeReadout();
   renderer.render(scene, camera);
   drawLeads();
 
-  const settled = Math.abs(dim - wantDim) < 0.003 && !rippling && !app.actionUntil;
+  const settled = Math.abs(dim - wantDim) < 0.003 && !rippling && !leaving && !app.actionUntil;
   // Wait a moment first: right after waking, nothing has had time to start moving.
   if (settled && idle > 1000 && float === 0 && pad.still()) { drawing = false; return; }
   due = now + (settled && idle > 1500 ? FLOATING : LIVELY);

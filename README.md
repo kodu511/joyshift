@@ -4,7 +4,7 @@ Hold one controller button and use the others to control the PC. Written in Rust
 
 ## Use it
 
-1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it.
+1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (white, dark grid or PS5 style) and the color of the waves.
 2. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |
@@ -43,7 +43,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
-- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `body.js` sculpts its shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
+- `ui/src/` is the page inside the window, with Three.js for the 3D controller. `looks.js` lists the controllers to choose from; add one there and its `.bin` file to `src/win/window.rs`. `body.js` sculpts the shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
 
 After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 

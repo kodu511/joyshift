@@ -102,7 +102,9 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/" => ("text/html; charset=utf-8", include_bytes!("../../ui/dist/index.html")),
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../ui/dist/app.js")),
         "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../ui/dist/app.css")),
-        "/shapes.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/shapes.bin")),
+        "/white.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/white.bin")),
+        "/dark.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/dark.bin")),
+        "/ps5.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/ps5.bin")),
         "/archivo.woff2" => ("font/woff2", include_bytes!("../../ui/dist/archivo.woff2")),
         _ => return None,
     })

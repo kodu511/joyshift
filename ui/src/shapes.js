@@ -4,8 +4,8 @@ import * as THREE from 'three';
 export const SCALE = 3200; // positions are stored as whole numbers, this many to one unit
 
 /** For each part: vertex and index counts, positions, normals, triangle corners. */
-export async function loadShapes() {
-  const data = await (await fetch('shapes.bin')).arrayBuffer();
+export async function loadShapes(look) {
+  const data = await (await fetch(look.id + '.bin')).arrayBuffer();
   let at = 0;
   const take = (Kind, count) => { const a = new Kind(data, at, count); at += a.byteLength; return a; };
   const read = () => {

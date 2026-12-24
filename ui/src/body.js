@@ -2,13 +2,7 @@
 // recesses are carved out of it. Everything is a formula (a distance field:
 // how far a point is from the surface), turned into triangles by sculpt.mjs.
 import * as THREE from 'three';
-
-export const SPOT = {
-  leftStick: [-4.4, 1.3], rightStick: [2.3, -0.85], dpad: [-2.3, -0.85], face: [4.4, 1.3],
-  view: [-1.15, 1.22], menu: [1.15, 1.22], home: [0, 2.78],
-};
-export const WELL = 1.27;
-export const DISH = 1.34;
+import { WELL } from './looks.js';
 
 const len = Math.hypot;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -18,21 +12,15 @@ const carve = (a, b, k) => -blend(-a, -b, k);
 
 // ---- The outline ------------------------------------------------------------
 
-// Right half, from the middle of the top edge round to the middle of the arch.
-const HALF = [
-  [0, 3.8], [1.5, 3.79], [3.0, 3.7], [4.3, 3.38], [5.45, 2.72], [6.35, 1.65], [6.95, 0.2], [7.35, -1.5], [7.6, -3.2],
-  [7.5, -4.6], [6.95, -5.55], [6.1, -5.75], [5.3, -5.2], [4.65, -4.2], [3.9, -3.3], [2.9, -2.85], [1.5, -2.72],
-];
-const outline = (() => {
-  const points = [...HALF, ...HALF.slice(1).reverse().map(([x, y]) => [-x, y])].map(p => new THREE.Vector2(...p));
-  points.splice(HALF.length, 0, new THREE.Vector2(0, -2.7));
-  const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(p.x, p.y, 0)), true, 'centripetal');
+export function outlineOf({ half }) {
+  const points = [...half, ...half.slice(1, -1).reverse().map(([x, y]) => [-x, y])];
+  const curve = new THREE.CatmullRomCurve3(points.map(([x, y]) => new THREE.Vector3(x, y, 0)), true, 'centripetal');
   return curve.getSpacedPoints(420).slice(0, 420).map(p => [p.x, p.y]);
-})();
+}
 
 const G = { x: -9, y: -8, step: 0.15, nx: 121, ny: 90 };
 /** Distance inside the outline on a grid. It is exact near the edge and has no ridges further in. */
-const inside = (() => {
+function insideGrid(outline) {
   const out = new Float32Array(G.nx * G.ny), n = outline.length;
   const ds = len(outline[1][0] - outline[0][0], outline[1][1] - outline[0][1]);
   for (let j = 0; j < G.ny; j++) for (let i = 0; i < G.nx; i++) {
@@ -50,8 +38,8 @@ const inside = (() => {
     out[j * G.nx + i] = (odd ? 1 : -1) * mix(near, smooth, t * t * (3 - 2 * t));
   }
   return out;
-})();
-function insideAt(x, y) { // cubic, so highlights run smoothly over the surface
+}
+function insideAt(inside, x, y) { // cubic, so highlights run smoothly over the surface
   const u = clamp((x - G.x) / G.step, 1, G.nx - 3.001), v = clamp((y - G.y) / G.step, 1, G.ny - 3.001);
   const i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j;
   const w = t => [(1 - t) ** 3 / 6, (3 * t ** 3 - 6 * t * t + 4) / 6, (-3 * t ** 3 + 3 * t * t + 3 * t + 1) / 6, t ** 3 / 6];
@@ -63,53 +51,66 @@ function insideAt(x, y) { // cubic, so highlights run smoothly over the surface
 
 // ---- The solid ----------------------------------------------------------------
 
-/** The grips bend away from the player. Also used by the paint, in materials.js. */
-export const middle = y => -0.03 * Math.max(0, -y) ** 2;
-
-function shell(x, y, z) {
-  const depth = z - middle(y), edge = 1 - Math.min(insideAt(x, y) / 2.15, 1);
-  const thick = depth > 0 ? 1.62 - 0.0085 * x * x - 0.007 * y * y : 1.95;
-  return (len(depth / thick, edge) - 1) * 1.6;
-}
 const disc = (x, y, z, [cx, cy], r, floor, k) => carve(len(x - cx, y - cy) - r, floor - z, k);
 function slab(x, y, z, a, b, c, r) {
   const qx = Math.abs(x) - a + r, qy = Math.abs(y) - b + r, qz = Math.abs(z) - c + r;
   return len(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qy, qz), 0) - r;
 }
 
-/** The face without its holes, so parts can sit on it. */
-export function faceHeight(x, y) {
-  let lo = 0, hi = 3;
-  for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (shell(x, y, m) > 0) hi = m; else lo = m; }
-  return lo;
-}
-/** The way the face points at a spot, as a rotation for parts that lie on it. */
-export function faceTilt([x, y], reach = 1) {
-  const dx = (faceHeight(x + reach, y) - faceHeight(x - reach, y)) / reach / 2, dy = (faceHeight(x, y + reach) - faceHeight(x, y - reach)) / reach / 2;
-  return [Math.atan(dy), -Math.atan(dx), 0];
-}
+/** The solid parts of one look, and where its face is. */
+export function sculpt(look) {
+  const inside = insideGrid(outlineOf(look)), { spot, bend } = look;
 
-const heights = Object.fromEntries(Object.entries(SPOT).map(([k, s]) => [k, faceHeight(...s)]));
-// The black shoulder keys sit behind the white front, from the panel to the corners.
-const shoulder = (x, y, z) => slab(x - 4.95, y - 3.35, z + 0.6, 2.05, 1.45, 0.72, 0.18);
-
-function body(x, y, z) {
-  let d = shell(x, y, z);
-  if (z > 0) {
-    d = carve(d, -disc(x, y, z, SPOT.leftStick, WELL, heights.leftStick - 0.62, 0.1), 0.13);
-    d = carve(d, -disc(x, y, z, SPOT.rightStick, WELL, heights.rightStick - 0.62, 0.1), 0.13);
-    // The D-pad stands in a shallow round dish.
-    d = carve(d, 5.4 - len(x - SPOT.dpad[0], y - SPOT.dpad[1], z - heights.dpad - 5.23), 0.1);
+  function shell(x, y, z) {
+    const depth = z + bend * Math.max(0, -y) ** 2, edge = 1 - Math.min(insideAt(inside, x, y) / 2.15, 1);
+    const thick = depth > 0 ? 1.62 - 0.0085 * x * x - 0.007 * y * y : 1.95;
+    return (len(depth / thick, edge) - 1) * 1.6;
   }
-  return carve(d, -Math.max(shoulder(Math.abs(x), y, z) - 0.05, -shell(x, y, z) - 0.55), 0.13);
+  /** The face without its holes, so parts can sit on it. */
+  function faceHeight(x, y) {
+    let lo = 0, hi = 3;
+    for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (shell(x, y, m) > 0) hi = m; else lo = m; }
+    return lo;
+  }
+  /** The way the face points at a spot, as a rotation for parts that lie on it. */
+  function faceTilt([x, y], reach = 1) {
+    const dx = (faceHeight(x + reach, y) - faceHeight(x - reach, y)) / reach / 2, dy = (faceHeight(x, y + reach) - faceHeight(x, y - reach)) / reach / 2;
+    return [Math.atan(dy), -Math.atan(dx), 0];
+  }
+
+  const wells = [spot.leftStick, spot.rightStick].map(s => [s, faceHeight(...s) - 0.62]), [px, py] = spot.dpad, padHeight = faceHeight(px, py);
+  // The shoulder keys sit behind the front, from the middle to the corners.
+  const shoulder = (x, y, z) => slab(x - 4.95, y - look.shoulder, z + 0.6, 2.05, 1.45, 0.72, 0.18);
+
+  function body(x, y, z) {
+    let d = shell(x, y, z);
+    if (z > 0) {
+      for (const [s, floor] of wells) d = carve(d, -disc(x, y, z, s, WELL, floor, 0.1), 0.13);
+      if (look.dish) d = carve(d, 5.4 - len(x - px, y - py, z - padHeight - 5.23), 0.1); // a shallow round dish for the D-pad
+    }
+    return carve(d, -Math.max(shoulder(Math.abs(x), y, z) - 0.05, -shell(x, y, z) - 0.55), 0.13);
+  }
+  const bumper = (x, y, z) => carve(shell(x, y, z) - 0.1, shoulder(x, y, z), 0.12);
+  const [top, slope, curve, round] = look.trigger;
+  const trigger = (x, y, z) => {
+    // A wide paddle that follows the slope of the corner, flat in front.
+    const u = x - 4.9, back = z + 1.75, height = top - slope * u - curve * u * u + 0.05 * back * back;
+    const d = slab(u, y - height + 1.2, back, 1.65, 1.2, 1.15, round);
+    return carve(d, z + 1.36, 0.3);
+  };
+
+  return {
+    faceHeight, faceTilt,
+    /** Bumper and trigger are the right-hand ones. The left ones are mirrored. */
+    shapes: () => [
+      mesh(body, [-8.4, -7.4, -4.6], [8.4, 4.7, 2], 0.1),
+      mesh(bumper, [2.6, 1.4, -1.8], [7.6, 4.9, 0.6], 0.065),
+      mesh(trigger, [3.0, 0.6, -3.2], [6.8, 4.4, -1.1], 0.06),
+      mesh(cross, [-1.4, -1.4, -0.6], [1.4, 1.4, 0.6], 0.045),
+    ],
+  };
 }
-const bumper = (x, y, z) => carve(shell(x, y, z) - 0.1, shoulder(x, y, z), 0.12);
-const trigger = (x, y, z) => {
-  // A wide paddle that follows the slope of the corner, flat in front.
-  const u = x - 4.9, back = z + 1.75, top = 3.42 - 0.3 * u - 0.12 * u * u + 0.05 * back * back;
-  const d = slab(u, y - top + 1.2, back, 1.65, 1.2, 1.15, 0.68);
-  return carve(d, z + 1.36, 0.3);
-};
+
 const cross = (x, y, z) => {
   const arm = 1.2, wide = 0.43, r = 0.13, rise = 0.17 * Math.min(1.44, x * x + y * y);
   let d = blend(slab(x, y, z, arm, wide, 0.42, r), slab(x, y, z, wide, arm, 0.42, r), 0.12);
@@ -168,9 +169,3 @@ function mesh(field, min, max, step) {
   g.setIndex(faces);
   return g;
 }
-
-export const bodyShape = () => mesh(body, [-8.4, -7.4, -4.6], [8.4, 4.7, 2], 0.1);
-// Right-hand versions. The left ones are mirrored.
-export const bumperShape = () => mesh(bumper, [2.6, 1.4, -1.8], [7.6, 4.6, 0.6], 0.065);
-export const triggerShape = () => mesh(trigger, [3.0, 0.6, -3.2], [6.8, 4.4, -1.1], 0.06);
-export const crossShape = () => mesh(cross, [-1.4, -1.4, -0.6], [1.4, 1.4, 0.6], 0.045);
