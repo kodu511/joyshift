@@ -30,7 +30,7 @@ const NINTENDO = { a: 'B', b: 'A', x: 'Y', y: 'X', lb: 'L', rb: 'R', lt: 'ZL', r
 const LEFT = ['lt', 'lb', 'view', 'ls', 'up', 'left', 'right', 'down'];
 const RIGHT = ['rt', 'rb', 'y', 'b', 'x', 'a', 'menu', 'rs'];
 
-const app = { config: null, kind: 'xbox', connected: false, name: '', shifted: false, editing: false, editingButton: null, actionUntil: 0, paused: false };
+const app = { config: null, kind: 'other', connected: false, name: '', shifted: false, editing: false, editingButton: null, actionUntil: 0, paused: false };
 
 const buttonName = b => ({ playstation: PLAYSTATION, nintendo: NINTENDO }[app.kind]?.[b] ?? NAMES[b]);
 function describe(action) {
@@ -110,16 +110,17 @@ scene.add(pad.root);
 function nameLook({ name, credit = '' }) { $('look-name').textContent = name; $('credit').textContent = credit; }
 
 async function changeLook(look) {
+  if (look === wanted) return;
   const from = Math.sign(LOOKS.indexOf(look) - LOOKS.indexOf(pad.look));
   wanted = look;
   remember('look', look.id);
   nameLook(look);
   const next = await build(look);
-  next.setKind(app.kind);
   await renderer.compileAsync(next.root, camera, scene);
-  if (wanted !== look || pad === next) return; // changed again in the meantime
+  if (wanted !== look || pad === next) return refresh(); // changed again in the meantime
   if (leaving) scene.remove(leaving.root);
   leaving = pad; pad = next;
+  pad.setKind(app.kind);
   pad.follow(leaving, from || 1);
   leaving.state.away = -(from || 1); leaving.state.motors = [0, 0]; leaving.state.drag = null;
   scene.add(pad.root);
@@ -313,7 +314,28 @@ $('looks').append(...LOOKS.map(look => {
   return svg;
 }));
 nameLook(wanted);
-new Slider($('looks'), { stops: LOOKS.length, value: LOOKS.indexOf(wanted), calm, text: i => LOOKS[i].name, change: i => changeLook(LOOKS[i]) });
+const looks = new Slider($('looks'), { stops: LOOKS.length, value: LOOKS.indexOf(wanted), calm, text: i => LOOKS[i].name, change: i => changeLook(LOOKS[i]) });
+
+// Each kind of controller has a default look. `config.json` keeps them.
+const defaults = [...document.querySelectorAll('#default-looks select')];
+/** Switches to the default look for the controller that is connected. */
+function useDefault() {
+  const look = LOOKS.find(l => l.id === app.config?.looks?.[app.kind in app.config.looks ? app.kind : 'other']);
+  if (!look) return;
+  looks.set(LOOKS.indexOf(look)); changeLook(look);
+}
+function openDefaults(open) { $('default-looks').hidden = !open; $('defaults').setAttribute('aria-expanded', open); }
+for (const select of defaults) {
+  select.append(...LOOKS.map(l => new Option(l.name, l.id)));
+  select.addEventListener('change', () => {
+    app.config.looks = Object.fromEntries(defaults.map(s => [s.dataset.kind, s.value]));
+    send({ type: 'looks', looks: app.config.looks });
+    if (app.connected && select.dataset.kind === (app.kind in app.config.looks ? app.kind : 'other')) useDefault();
+  });
+}
+$('defaults').addEventListener('click', () => openDefaults($('default-looks').hidden));
+addEventListener('pointerdown', e => { if (!e.target.closest('#default-looks, #defaults')) openDefaults(false); });
+
 const savedColor = Number(recall('color') ?? 0.42);
 new Slider($('color'), {
   value: savedColor >= 0 && savedColor <= 1 ? savedColor : 0.42, calm, text: v => COLOR_WORDS[Math.round(v * 4)],
@@ -359,7 +381,7 @@ function closeEditor() {
 $('action').addEventListener('change', () => { showDetail(); if (DETAIL[$('action').value]) { $('detail').value = ''; $('detail').focus(); } });
 $('cancel').addEventListener('click', closeEditor);
 addEventListener('contextmenu', e => e.preventDefault());
-addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('editor').hidden) closeEditor(); else if (app.editing) $('edit').click(); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('default-looks').hidden) { openDefaults(false); $('defaults').focus(); } else if (!$('editor').hidden) closeEditor(); else if (app.editing) $('edit').click(); } });
 $('editor').addEventListener('submit', e => {
   e.preventDefault();
   const kind = $('action').value;
@@ -372,13 +394,15 @@ $('editor').addEventListener('submit', e => {
 const ORDER = ['a', 'b', 'x', 'y', 'lb', 'rb', 'up', 'down', 'left', 'right', 'view', 'menu', 'home', 'ls', 'rs'];
 let rise = 0, lastBeat = -1, lastTick = -1;
 const receive = {
-  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeLabels(); closeEditor(); refresh(); },
+  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
   rejected(m) { $('editor-error').textContent = m.error; },
   pad(m) {
     Object.assign(app, { connected: m.connected, name: m.name, kind: m.kind });
     pad.state.connected = m.connected; pad.setKind(m.kind);
     if (!m.connected) { receive.input({ buttons: 0, axes: [0, 0, 0, 0, 0, 0] }); receive.motors({ low: 0, high: 0 }); pad.state.turn = null; app.shifted = false; }
     writeLabels(); refresh();
+    // Only when it has just connected, so that opening the window again keeps the look you picked.
+    if (m.connected && String(m.since) !== recall('since')) { remember('since', m.since); useDefault(); }
   },
   input(m) {
     ORDER.forEach((name, i) => pad.press(name, (m.buttons >> i & 1) === 1));
@@ -461,7 +485,7 @@ function frame(now) {
 }
 
 document.fonts.load('700 78px "Archivo Variable"').finally(() => {
-  pad.setKind('xbox');
+  pad.setKind(app.kind);
   resize(); addEventListener('resize', resize);
   refresh();
   send({ type: 'ready' });

@@ -52,7 +52,13 @@ h1 { font-size: 21px; font-weight: 750; font-stretch: 125%; letter-spacing: -0.0
 #looks .thumb { top: 4px; left: 4px; width: 45px; height: 36px; border-radius: 10px; background: linear-gradient(#5e5f62, #47484a); box-shadow: inset 0 1px 0 #ffffff33, 0 3px 10px #00000073; }
 #looks svg { position: relative; place-self: center; width: 31px; fill: var(--paint); stroke: #ffffffd9; stroke-width: 0.5; overflow: visible; pointer-events: none; }
 #color { height: 22px; }
-#credit { grid-column: 1 / -1; font-size: 11px; font-weight: 450; color: var(--soft); }
+#more { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: baseline; gap: 14px; }
+#credit { font-size: 11px; font-weight: 450; color: var(--soft); }
+#defaults {
+  font: inherit; font-size: 12.5px; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px;
+}
+#defaults:hover { text-decoration-color: var(--ink); }
 #color::before { content: ''; position: absolute; inset: 7px 0; border-radius: 4px; background: linear-gradient(to right, #3fdc8b, #2ed3ae, #33cbd6, #4bb8f5, #7aa8ff); }
 #color .thumb { top: 0; left: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); box-shadow: inset 0 0 0 3px #fff, 0 2px 8px #00000080; }
 
@@ -86,7 +92,7 @@ footer { position: absolute; left: 32px; right: 32px; bottom: 26px; display: fle
 #readout.action { font-size: 46px; line-height: 1; font-weight: 720; font-stretch: 125%; letter-spacing: -0.025em; color: var(--ink); white-space: nowrap; }
 #controls { display: flex; align-items: center; gap: 10px; pointer-events: auto; flex: none; }
 
-#controls > button, #editor button, #editor select, #editor input {
+#controls > button, #editor button, #editor select, #editor input, #default-looks select {
   font: inherit; font-weight: 550; color: var(--ink);
   background: var(--field); border: 0; border-radius: 9px; padding: 9px 16px; box-shadow: inset 0 0 0 1px var(--edge);
   transition: background var(--move), color var(--move);
@@ -113,15 +119,18 @@ input[type='range'] { appearance: none; width: 120px; height: 22px; background: 
 input[type='range']::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--ink) var(--fill, 50%), #ffffff38 var(--fill, 50%)); }
 input[type='range']::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--ink); }
 
-#editor {
+#default-looks { top: 142px; right: 32px; z-index: 1; }
+#default-looks p { font-size: 13px; color: var(--soft); }
+#default-looks label { display: grid; grid-template-columns: 1fr 152px; align-items: center; }
+#editor, #default-looks {
   position: absolute; width: 276px; padding: 16px; border-radius: 14px; background: #2c2c2d;
   box-shadow: inset 0 0 0 1px var(--edge), 0 24px 60px #00000080;
   display: grid; gap: 10px;
 }
-#editor h2 { font-size: 15px; font-weight: 700; }
+#editor h2, #default-looks h2 { font-size: 15px; font-weight: 700; }
 #editor select, #editor input { width: 100%; font-weight: 450; user-select: text; }
 #detail-name { font-size: 13px; color: var(--soft); }
-#editor option { background: #2c2c2d; }
+#editor option, #default-looks option { background: #2c2c2d; }
 #editor-error { color: #ff9c8f; font-size: 13px; }
 #editor-error:empty { display: none; }
 .row { display: flex; gap: 8px; }

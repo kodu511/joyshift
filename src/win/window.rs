@@ -15,7 +15,7 @@ use wry::{
 };
 
 use super::{Event, NAME};
-use crate::config::{Config, Vibration};
+use crate::config::{Config, Looks, Vibration};
 
 /// What the window is told.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -25,6 +25,8 @@ pub enum Show {
         connected: bool,
         name: String,
         kind: &'static str,
+        /// When it connected, so that the window can tell a new connection from one it knows.
+        since: u64,
     },
     Input {
         buttons: u32,
@@ -58,6 +60,7 @@ pub struct ShownConfig {
     activate: &'static str,
     buttons: std::collections::BTreeMap<&'static str, String>,
     vibration: Vibration,
+    looks: Looks,
 }
 
 impl From<&Config> for ShownConfig {
@@ -67,6 +70,7 @@ impl From<&Config> for ShownConfig {
             activate: config.activate,
             buttons,
             vibration: config.vibration,
+            looks: config.looks.clone(),
         }
     }
 }
@@ -89,6 +93,9 @@ pub enum Ask {
         button: String,
         action: String,
     },
+    Looks {
+        looks: Looks,
+    },
 }
 
 pub struct View {
@@ -104,7 +111,10 @@ fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../ui/dist/app.css")),
         "/xbox.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/xbox.bin")),
         "/series.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/series.bin")),
-        "/dualsense.bin" => ("application/octet-stream", include_bytes!("../../ui/dist/dualsense.bin")),
+        "/dualsense.bin" => (
+            "application/octet-stream",
+            include_bytes!("../../ui/dist/dualsense.bin"),
+        ),
         "/dualsense-color.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-color.webp")),
         "/dualsense-normal.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-normal.webp")),
         "/dualsense-finish.webp" => ("image/webp", include_bytes!("../../ui/dist/dualsense-finish.webp")),

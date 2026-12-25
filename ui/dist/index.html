@@ -20,7 +20,15 @@
   <div id="looks" class="slider" role="slider" tabindex="0" aria-label="Controller look"><i class="thumb"></i></div>
   <span>Wave color</span>
   <div id="color" class="slider" role="slider" tabindex="0" aria-label="Wave color"><i class="thumb"></i></div>
-  <small id="credit"></small>
+  <div id="more"><small id="credit"></small><button id="defaults" aria-expanded="false" aria-controls="default-looks">Default looks</button></div>
+</section>
+
+<section id="default-looks" aria-label="Default looks" hidden>
+  <h2>Default looks</h2>
+  <p>JoyShift switches to these when a controller connects.</p>
+  <label><span>Xbox</span><select data-kind="xbox"></select></label>
+  <label><span>PlayStation</span><select data-kind="playstation"></select></label>
+  <label><span>Other</span><select data-kind="other"></select></label>
 </section>
 
 <footer>

@@ -110,11 +110,7 @@ impl Hits {
         self.since += self.step;
         let (now, usual, loudest) = (self.now.level, self.usual.level, self.loudest.level);
         self.ready |= now < usual * 1.15;
-        let starts = allowed
-            && self.ready
-            && self.since > self.gap
-            && now > usual * self.jump
-            && now > loudest * 0.3;
+        let starts = allowed && self.ready && self.since > self.gap && now > usual * self.jump && now > loudest * 0.3;
         if starts {
             self.since = 0.0;
             self.ready = false;
@@ -275,7 +271,11 @@ mod tests {
     #[test]
     fn a_held_bass_note_hums_softly() {
         let motors = play(4.0, |t| 0.4 * (TAU * 50.0 * t).sin());
-        assert!(motors[100..].iter().all(|m| m.low > 0.2 && m.low < 0.7 && m.high == 0.0));
+        assert!(
+            motors[100..]
+                .iter()
+                .all(|m| m.low > 0.2 && m.low < 0.7 && m.high == 0.0)
+        );
     }
 
     #[test]
@@ -307,7 +307,9 @@ mod tests {
     #[test]
     fn fast_beats_stay_separate() {
         // Four hits a second, as in fast dance music.
-        let motors = play(5.0, |t| 0.7 * (-(t % 0.25) * 18.0).exp() * (TAU * 55.0 * (t % 0.25)).sin());
+        let motors = play(5.0, |t| {
+            0.7 * (-(t % 0.25) * 18.0).exp() * (TAU * 55.0 * (t % 0.25)).sin()
+        });
         for beat in motors[100..].chunks_exact(25) {
             let most = beat.iter().map(|m| m.low).fold(0.0, f32::max);
             let least = beat.iter().map(|m| m.low).fold(1.0, f32::min);

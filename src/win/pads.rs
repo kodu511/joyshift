@@ -6,7 +6,7 @@ use std::{
     ptr::NonNull,
     sync::mpsc::{Receiver, TryRecvError, sync_channel},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use sdl3_sys::everything::*;
@@ -51,6 +51,8 @@ struct Pad {
     handle: NonNull<SDL_Gamepad>,
     name: String,
     kind: &'static str,
+    /// When it connected, in milliseconds since 1970.
+    since: u64,
     /// Whether it can tell how it is held.
     motion: bool,
     pulled: [bool; 2],
@@ -142,12 +144,7 @@ impl Vibrator {
         self.sent = (power, now);
         for pad in pads.values() {
             unsafe {
-                SDL_RumbleGamepad(
-                    pad.handle.as_ptr(),
-                    power[0],
-                    power[1],
-                    VIBRATE_FOR_MS,
-                );
+                SDL_RumbleGamepad(pad.handle.as_ptr(), power[0], power[1], VIBRATE_FOR_MS);
             }
         }
     }
@@ -223,7 +220,8 @@ impl Mirror<'_> {
                 Show::Pad {
                     connected: false,
                     name: String::new(),
-                    kind: "xbox",
+                    kind: "other",
+                    since: 0,
                 },
             );
         };
@@ -234,6 +232,7 @@ impl Mirror<'_> {
                 connected: true,
                 name: pad.name.clone(),
                 kind: pad.kind,
+                since: pad.since,
             },
         );
         let bits = SHOWN_BUTTONS.iter().enumerate();
@@ -286,7 +285,10 @@ fn round(value: f32) -> f32 {
     (value * 100.0).round() / 100.0
 }
 
-/// Which names and symbols the window shows.
+/// The maker number in every USB and Bluetooth device from Microsoft.
+const MICROSOFT: u16 = 0x045E;
+
+/// Which look, names and symbols the window shows.
 fn kind(handle: *mut SDL_Gamepad) -> &'static str {
     match unsafe { SDL_GetGamepadType(handle) } {
         SDL_GAMEPAD_TYPE_PS3 | SDL_GAMEPAD_TYPE_PS4 | SDL_GAMEPAD_TYPE_PS5 => "playstation",
@@ -294,7 +296,10 @@ fn kind(handle: *mut SDL_Gamepad) -> &'static str {
         | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
         | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
         | SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR => "nintendo",
-        _ => "xbox",
+        SDL_GAMEPAD_TYPE_XBOXONE => "xbox",
+        // Many other makers' controllers also report this type.
+        SDL_GAMEPAD_TYPE_XBOX360 if unsafe { SDL_GetGamepadVendor(handle) } == MICROSOFT => "xbox",
+        _ => "other",
     }
 }
 
@@ -394,14 +399,24 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
                     };
                     let name = text(unsafe { SDL_GetGamepadName(handle.as_ptr()) });
                     let motion = unsafe { SDL_GamepadHasSensor(handle.as_ptr(), SDL_SENSOR_ACCEL) };
+                    let kind = kind(handle.as_ptr());
+                    let (vendor, product) = unsafe {
+                        (
+                            SDL_GetGamepadVendor(handle.as_ptr()),
+                            SDL_GetGamepadProduct(handle.as_ptr()),
+                        )
+                    };
                     log!(
-                        "connected: {name}, motion sensor: {}",
+                        "connected: {name} ({vendor:04x}:{product:04x}), kind: {kind}, motion sensor: {}",
                         if motion { "yes" } else { "no" }
                     );
                     let pad = Pad {
                         handle,
                         name,
-                        kind: kind(handle.as_ptr()),
+                        kind,
+                        since: SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |t| t.as_millis() as u64),
                         motion,
                         pulled: [false; 2],
                     };

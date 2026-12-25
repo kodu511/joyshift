@@ -79,6 +79,43 @@ fn strength<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u8, D::Error> {
     }
 }
 
+/// The controllers that the window can show. `ui/src/looks.js` describes them.
+pub const LOOKS: &[&str] = &["light", "dark", "dualsense", "dualsense-grid", "series", "series-grid"];
+
+/// Which look the window switches to when a controller connects, by the kind of controller.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Looks {
+    pub xbox: String,
+    pub playstation: String,
+    pub other: String,
+}
+
+impl Default for Looks {
+    fn default() -> Self {
+        Self {
+            xbox: "series".into(),
+            playstation: "dualsense".into(),
+            other: "dark".into(),
+        }
+    }
+}
+
+impl Looks {
+    fn check(&self) -> Result<(), String> {
+        match [&self.xbox, &self.playstation, &self.other]
+            .into_iter()
+            .find(|l| !LOOKS.contains(&l.as_str()))
+        {
+            Some(l) => Err(format!(
+                "There is no look called \"{l}\". Use one of: {}",
+                LOOKS.join(", ")
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The file as written on disk.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +127,9 @@ struct File {
     /// Missing from files made before vibration was added.
     #[serde(default)]
     vibration: Vibration,
+    /// Missing from files made before version 1.0.
+    #[serde(default)]
+    looks: Looks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +142,7 @@ pub struct Config {
     /// These switch the remote off whenever they are in front.
     pub games: Vec<String>,
     pub vibration: Vibration,
+    pub looks: Looks,
 }
 
 fn default_file() -> File {
@@ -143,6 +184,7 @@ fn default_file() -> File {
         video_apps: video_apps.map(String::from).into(),
         games: vec![],
         vibration: Vibration::default(),
+        looks: Looks::default(),
     }
 }
 
@@ -161,12 +203,14 @@ impl TryFrom<File> for Config {
             let action = parse_action(action).map_err(|e| format!("Button \"{name}\": {e}"))?;
             buttons.insert(button(name)?, action);
         }
+        file.looks.check()?;
         Ok(Config {
             activate: button(&file.activate)?,
             buttons,
             video_apps: file.video_apps,
             games: file.games,
             vibration: file.vibration,
+            looks: file.looks,
         })
     }
 }
@@ -306,6 +350,11 @@ pub fn save_vibration(path: &Path, vibration: Vibration) -> Result<Config, Strin
     change(path, |file| file.vibration = vibration)
 }
 
+pub fn save_looks(path: &Path, looks: Looks) -> Result<Config, String> {
+    looks.check()?;
+    change(path, |file| file.looks = looks)
+}
+
 pub fn save_button(path: &Path, name: &str, action: &str) -> Result<Config, String> {
     // Check the action by itself first, for a shorter message.
     parse_action(action).map_err(|e| e[..1].to_uppercase() + &e[1..] + ".")?;
@@ -381,6 +430,42 @@ mod tests {
         assert!(save_vibration(&path, vibration).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ oops");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn saves_the_look_for_each_kind_of_controller() {
+        let path = std::env::temp_dir().join(format!("joyshift-looks-{}.json", std::process::id()));
+        fs::write(&path, with_buttons(r#"{"a":"mute"}"#)).unwrap();
+        assert_eq!(load(&path).unwrap().looks, Looks::default(), "older files still work");
+        let looks = Looks {
+            xbox: "light".into(),
+            ..Looks::default()
+        };
+        let config = save_looks(&path, looks.clone()).unwrap();
+        assert_eq!((&config.looks, &config.buttons[&"a"]), (&looks, &Action::Mute));
+        assert_eq!(load(&path), Ok(config.clone()));
+        let wrong = Looks {
+            other: "pink".into(),
+            ..Looks::default()
+        };
+        assert!(save_looks(&path, wrong).unwrap_err().contains("\"pink\""));
+        assert_eq!(load(&path), Ok(config), "a wrong look changes nothing");
+        fs::write(
+            &path,
+            with_buttons("{}").replace("\"games\":[]", r#""games":[],"looks":{"playstation":"dark"}"#),
+        )
+        .unwrap();
+        let looks = load(&path).unwrap().looks;
+        assert_eq!((looks.playstation.as_str(), looks.xbox.as_str()), ("dark", "series"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_window_has_every_look() {
+        let window = include_str!("../ui/src/looks.js");
+        for look in LOOKS {
+            assert!(window.contains(&format!("('{look}', ")), "{look}");
+        }
     }
 
     #[test]

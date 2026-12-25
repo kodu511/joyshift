@@ -2,10 +2,13 @@
 
 Hold one controller button and use the others to control the PC. Written in Rust, for Windows.
 
+[What is new in version 1.0](RELEASE_NOTES.md)
+
 ## Use it
 
 1. Open `joyshift.exe`, with `WebView2Loader.dll` in the same folder. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense, DualSense grid, Xbox or Xbox grid) and the color of the waves.
-2. Hold **View** (Share or Create on PlayStation) and press another button:
+2. Connect a controller. JoyShift switches to the look for its kind: Xbox, DualSense for PlayStation, or Dark grid for any other. **Default looks** at the top right changes these. Some controllers from other brands report themselves as Xbox, so they get the Xbox look.
+3. Hold **View** (Share or Create on PlayStation) and press another button:
 
 | Button | Action |
 |---|---|
@@ -36,6 +39,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 - `activate` is the button to hold. Names: `a b x y lb rb lt rt up down left right view menu home ls rs`
 - `games` lists programs that always switch the remote off, such as `"game.exe"`. Use it for games that run in a window.
 - `video_apps` lists programs that keep it on when full screen.
+- `looks` has the default look for `xbox`, `playstation` and `other` controllers. Names: `light dark dualsense dualsense-grid series series-grid` (`series` is the Xbox look)
 
 ## Code
 

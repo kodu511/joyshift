@@ -324,6 +324,14 @@ impl App {
                 Ok(config) => self.use_config(config),
                 Err(error) => self.show(&Show::Rejected { error }),
             },
+            Ok(Ask::Looks { looks }) => match config::save_looks(&self.path, looks) {
+                Ok(config) => self.use_config(config),
+                Err(e) => {
+                    log!("{e}");
+                    message(&format!("{e}\n\nThe default looks were not changed."));
+                    self.show_settings();
+                }
+            },
             Err(e) => log!("the window sent something unknown: {e}"),
         }
     }
