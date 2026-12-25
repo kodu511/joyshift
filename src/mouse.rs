@@ -15,6 +15,8 @@ pub struct Motion {
     pub pointer: [i32; 2],
     /// Right and up, in Windows wheel units. One click of a real wheel is 120.
     pub wheel: [i32; 2],
+    /// A tap to feel now: its side, left 0 or right 1, and how strong it is, up to 1.
+    pub tap: Option<(usize, f32)>,
 }
 
 /// Sticks never rest exactly in the middle, so this much is ignored.
@@ -33,32 +35,80 @@ const TRIGGER_GRACE: Duration = Duration::from_millis(120);
 /// Keeps the pointer from jumping if the program was held up.
 const LONGEST_STEP: Duration = Duration::from_millis(50);
 
+/// Scrolling starts this long after a trigger goes down, so that pulling both does not scroll first.
+const TRIGGER_WAIT: Duration = Duration::from_millis(80);
+/// A tap is felt each time this much is scrolled, one click of a real wheel, or this many pixels are moved.
+const WHEEL_TAP: f32 = 120.0;
+const POINTER_TAP: f32 = 150.0;
+/// Pointer taps are softer than scroll taps, as they come with every movement.
+const POINTER_TAP_STRENGTH: f32 = 0.5;
+/// Taps closer together than this would blur into a buzz.
+const TAP_GAP: Duration = Duration::from_millis(75);
+
+/// A trigger that is held, from when to when, and its side.
+#[derive(Clone, Copy)]
+struct Hold {
+    since: Instant,
+    last: Instant,
+    side: usize,
+}
+
 #[derive(Default)]
 pub struct Mouse {
     last: Option<Instant>,
-    trigger: Option<Instant>,
+    trigger: Option<Hold>,
+    /// When both triggers were last held. That is not for the mouse.
+    both: Option<Instant>,
     /// Movement too small to send yet.
     pointer: [f32; 2],
     wheel: [f32; 2],
+    /// How far things moved since the last tap, and when that was.
+    travel: f32,
+    tapped: Option<Instant>,
 }
 
 impl Mouse {
-    /// Takes each stick as right and down, from -1 to 1. While `trigger` is held the sticks scroll.
-    /// `sensitivity` is in percent and only changes the pointer.
-    pub fn update(&mut self, now: Instant, sticks: &[[f32; 2]], trigger: bool, sensitivity: u8) -> Motion {
+    /// Takes the left and right stick of each controller in turn, as right and down, from -1 to 1.
+    /// The sticks scroll while one trigger, left or right, is held. `speeds` has the pointer speed
+    /// for the left and the right stick, in percent.
+    pub fn update(&mut self, now: Instant, sticks: &[[f32; 2]], triggers: [bool; 2], speeds: [u8; 2]) -> Motion {
         let passed = self.last.map_or(Duration::ZERO, |last| now - last).min(LONGEST_STEP);
         self.last = Some(now);
-        if trigger {
-            self.trigger = Some(now);
+
+        let recent = |then: Instant| now - then < TRIGGER_GRACE;
+        self.trigger = self.trigger.filter(|hold| recent(hold.last));
+        if let Some(side) = triggers.iter().position(|held| *held) {
+            let since = self.trigger.map_or(now, |hold| hold.since);
+            self.trigger = Some(Hold { since, last: now, side });
         }
-        let scrolling = self.trigger.is_some_and(|t| now - t < TRIGGER_GRACE);
+        self.both = self.both.filter(|then| recent(*then));
+        if triggers == [true; 2] || self.both.is_some() && triggers != [false; 2] {
+            self.both = Some(now);
+        }
+        if self.both.is_some() {
+            self.trigger = None;
+            self.stop();
+            return Motion::default();
+        }
 
         // With several sticks, the one pushed furthest counts.
-        let furthest = |a: &&[f32; 2], b: &&[f32; 2]| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1]));
-        let ([x, y], far) = push(sticks.iter().max_by(furthest).copied().unwrap_or_default());
+        let furthest = |a: &(usize, &[f32; 2]), b: &(usize, &[f32; 2])| {
+            let far = |stick: &[f32; 2]| stick[0].hypot(stick[1]);
+            far(a.1).total_cmp(&far(b.1))
+        };
+        let (stick, position) = sticks
+            .iter()
+            .enumerate()
+            .max_by(furthest)
+            .map_or((0, [0.0; 2]), |(i, stick)| (i % 2, *stick));
+        let ([x, y], far) = push(position);
         let mut motion = Motion::default();
-        if scrolling {
+        if let Some(hold) = self.trigger {
             self.pointer = [0.0; 2];
+            if now - hold.since < TRIGGER_WAIT {
+                self.stop();
+                return motion;
+            }
             // Only one direction at a time, so that a page does not slide sideways.
             let [x, y] = [x, y].map(|part| part * far.powf(1.7));
             let amount = if x.abs() > y.abs() { [x, 0.0] } else { [0.0, -y] };
@@ -71,18 +121,46 @@ impl Mouse {
                 self.wheel[i] -= steps;
                 motion.wheel[i] = steps as i32;
             }
+            let part = length(motion.wheel) / WHEEL_TAP;
+            motion.tap = self.tap(now, part).then_some((hold.side, 1.0));
         } else {
             self.wheel = [0.0; 2];
-            let speed = pointer_speed(far, sensitivity);
+            let speed = pointer_speed(far, speeds[stick]);
             for (i, part) in [x, y].into_iter().enumerate() {
                 self.pointer[i] += part * speed * passed.as_secs_f32();
                 let pixels = self.pointer[i].trunc();
                 self.pointer[i] -= pixels;
                 motion.pointer[i] = pixels as i32;
             }
+            let part = length(motion.pointer) / POINTER_TAP;
+            motion.tap = self.tap(now, part).then_some((stick, POINTER_TAP_STRENGTH));
+        }
+        if far == 0.0 {
+            self.travel = 0.0;
         }
         motion
     }
+
+    fn stop(&mut self) {
+        self.pointer = [0.0; 2];
+        self.wheel = [0.0; 2];
+        self.travel = 0.0;
+    }
+
+    /// Adds `part` of the way to the next tap, and says whether it is time for one.
+    fn tap(&mut self, now: Instant, part: f32) -> bool {
+        self.travel += part;
+        let due = self.travel >= 1.0 && self.tapped.is_none_or(|then| now - then >= TAP_GAP);
+        if due {
+            self.travel = 0.0;
+            self.tapped = Some(now);
+        }
+        due
+    }
+}
+
+fn length([x, y]: [i32; 2]) -> f32 {
+    (x as f32).hypot(y as f32)
 }
 
 /// Splits a stick into its direction and how far it is pushed, from 0 at the dead zone to 1.
@@ -105,11 +183,14 @@ fn pointer_speed(far: f32, sensitivity: u8) -> f32 {
 mod tests {
     use super::*;
 
+    /// How far a full push scrolls in the test second, after the wait.
+    const SCROLLED: f32 = WHEEL_SPEED * 0.928;
+
     /// Holds the sticks for one second and adds up what happens.
     fn second(sticks: &[[f32; 2]], trigger: impl Fn(u64) -> bool) -> Motion {
         let (mut mouse, start, mut sum) = (Mouse::default(), Instant::now(), Motion::default());
         for ms in (0..=1000).step_by(8) {
-            let m = mouse.update(start + Duration::from_millis(ms), sticks, trigger(ms), 50);
+            let m = mouse.update(start + Duration::from_millis(ms), sticks, [trigger(ms), false], [50; 2]);
             for i in 0..2 {
                 sum.pointer[i] += m.pointer[i];
                 sum.wheel[i] += m.wheel[i];
@@ -174,9 +255,9 @@ mod tests {
     fn a_held_trigger_scrolls_instead() {
         let up = second(&[[0.0, -1.0]], |_| true);
         assert_eq!(up.pointer, [0; 2]);
-        assert!(near(up.wheel[1], WHEEL_SPEED), "{up:?}");
-        assert!(near(second(&[[0.0, 1.0]], |_| true).wheel[1], -WHEEL_SPEED));
-        assert!(near(second(&[[1.0, 0.0]], |_| true).wheel[0], WHEEL_SPEED));
+        assert!(near(up.wheel[1], SCROLLED), "{up:?}");
+        assert!(near(second(&[[0.0, 1.0]], |_| true).wheel[1], -SCROLLED));
+        assert!(near(second(&[[1.0, 0.0]], |_| true).wheel[0], SCROLLED));
     }
 
     #[test]
@@ -194,7 +275,7 @@ mod tests {
     fn a_turbo_trigger_still_scrolls_smoothly() {
         let m = second(&[[0.0, -1.0]], |ms| ms % 50 < 16);
         assert_eq!(m.pointer, [0; 2]);
-        assert!(near(m.wheel[1], WHEEL_SPEED), "{m:?}");
+        assert!(near(m.wheel[1], SCROLLED), "{m:?}");
     }
 
     #[test]
@@ -206,8 +287,80 @@ mod tests {
     #[test]
     fn a_long_wait_does_not_make_the_pointer_jump() {
         let (mut mouse, start) = (Mouse::default(), Instant::now());
-        mouse.update(start, &[[1.0, 0.0]], false, 50);
-        let m = mouse.update(start + Duration::from_secs(5), &[[1.0, 0.0]], false, 50);
+        mouse.update(start, &[[1.0, 0.0]], [false; 2], [50; 2]);
+        let m = mouse.update(start + Duration::from_secs(5), &[[1.0, 0.0]], [false; 2], [50; 2]);
         assert!(m.pointer[0] <= 100, "{m:?}");
+    }
+
+    /// Plays one second and lists the taps.
+    fn taps(sticks: &[[f32; 2]], triggers: [bool; 2]) -> Vec<(u64, usize, f32)> {
+        let (mut mouse, start) = (Mouse::default(), Instant::now());
+        let play = |ms| {
+            let m = mouse.update(start + Duration::from_millis(ms), sticks, triggers, [50; 2]);
+            m.tap.map(|(side, strength)| (ms, side, strength))
+        };
+        (0..=1000).step_by(8).filter_map(play).collect()
+    }
+
+    #[test]
+    fn scroll_taps_are_on_the_side_of_the_trigger() {
+        for (side, triggers) in [[true, false], [false, true]].into_iter().enumerate() {
+            let taps = taps(&[[0.0, -0.6]], triggers);
+            assert!(taps.len() > 2 && taps.iter().all(|t| t.1 == side), "{taps:?}");
+        }
+    }
+
+    #[test]
+    fn faster_scrolling_taps_more_often_without_a_buzz() {
+        let of = |y| taps(&[[0.0, y]], [true, false]);
+        assert!(of(-0.4).len() < of(-0.7).len() && of(-0.7).len() < of(-1.0).len());
+        assert!(of(-1.0).windows(2).all(|w| w[1].0 - w[0].0 >= 75));
+    }
+
+    #[test]
+    fn pointer_taps_are_softer_and_on_the_side_of_the_stick() {
+        let taps = taps(&[[0.0; 2], [1.0, 0.0]], [false; 2]);
+        assert!(
+            !taps.is_empty() && taps.iter().all(|t| t.1 == 1 && t.2 < 1.0),
+            "{taps:?}"
+        );
+    }
+
+    #[test]
+    fn small_careful_movements_are_not_felt() {
+        assert!(taps(&[[0.3, 0.0]], [false; 2]).is_empty());
+        assert!(taps(&[[0.0; 2]], [true, false]).is_empty());
+    }
+
+    #[test]
+    fn each_stick_has_its_own_speed() {
+        let moved = |sticks: &[[f32; 2]]| {
+            let (mut mouse, start) = (Mouse::default(), Instant::now());
+            let step = |ms| mouse.update(start + Duration::from_millis(ms), sticks, [false; 2], [80, 10]);
+            (0..=400).step_by(8).map(step).map(|m| m.pointer[0]).sum::<i32>()
+        };
+        let (left, right) = (moved(&[[1.0, 0.0], [0.0; 2]]), moved(&[[0.0; 2], [1.0, 0.0]]));
+        assert!(right > 0 && left > 3 * right, "{left} {right}");
+    }
+
+    #[test]
+    fn both_triggers_do_nothing_until_both_are_let_go() {
+        let (mut mouse, start) = (Mouse::default(), Instant::now());
+        // The second trigger follows the first within the wait. Then one is let go before the other.
+        let triggers = |ms| match ms {
+            0..60 => [true, false],
+            60..500 => [true, true],
+            500..700 => [false, true],
+            _ => [false, false],
+        };
+        let mut moved = None;
+        for ms in (0..1500).step_by(8) {
+            let m = mouse.update(start + Duration::from_millis(ms), &[[1.0, 0.0]], triggers(ms), [50; 2]);
+            assert_eq!((m.wheel, ms < 700 && m.pointer != [0; 2]), ([0; 2], false), "at {ms}");
+            if m.pointer != [0; 2] {
+                moved.get_or_insert(ms);
+            }
+        }
+        assert!(moved.is_some_and(|ms| ms < 900), "the pointer works again: {moved:?}");
     }
 }

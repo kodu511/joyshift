@@ -6,6 +6,7 @@ mod config;
 mod engine;
 mod mouse;
 mod rumble;
+mod taps;
 #[cfg(windows)]
 mod win;
 

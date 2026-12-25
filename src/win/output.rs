@@ -158,7 +158,7 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, [dx, dy]: [i32; 2], wheel: i32) -> INPUT {
 }
 
 /// Moves the pointer and turns the wheel.
-pub fn move_mouse(Motion { pointer, wheel }: Motion) {
+pub fn move_mouse(Motion { pointer, wheel, .. }: Motion) {
     let mut inputs = vec![];
     if pointer != [0; 2] {
         inputs.push(mouse(MOUSEEVENTF_MOVE, pointer, 0));

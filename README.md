@@ -29,7 +29,7 @@ The remote ignores the controller while a full-screen program is in front, unles
 
 ## Use it as a mouse
 
-Hold **View** and click the right stick to turn mouse mode on or off. The window and the icon near the clock have a switch for it too.
+Hold **View** and click the right stick to turn mouse mode on or off. **Mouse mode** in the window and the icon near the clock have a switch for it too.
 
 | Control | Mouse |
 |---|---|
@@ -38,7 +38,11 @@ Hold **View** and click the right stick to turn mouse mode on or off. The window
 | RB / R1 | Right button |
 | Hold LT or RT, and move a stick | Scroll that way. Push further to scroll faster |
 
-The slider next to **Mouse mode** in the window sets how fast the pointer goes. It changes far pushes more than small ones, so aiming stays easy.
+**Mouse mode** in the window opens its settings:
+
+- **Pointer speed** changes far pushes more than small ones, so aiming stays easy.
+- **Separate speed for each stick** lets one stick cross the screen while the other makes small adjustments.
+- **Haptics** sets how strong the taps are. Scrolling taps on the side of the trigger you hold, and moving the pointer taps more softly on the side of the stick. 0% turns them off.
 
 Holding View still gives the actions above. Mouse mode waits while a game is in front or JoyShift is paused, and is off each time JoyShift starts. It cannot click in programs that run as administrator.
 
@@ -61,6 +65,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 
 - `src/engine.rs` decides what a press means. It has no Windows code, and its tests run anywhere.
 - `src/mouse.rs` turns stick positions into pointer movement and scrolling. It has no Windows code either.
+- `src/taps.rs` plays the short taps that mouse mode uses. It is free of Windows code too.
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.

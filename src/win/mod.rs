@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 };
 use wry::WebContext;
 
-use crate::config::{self, Config, Vibration};
+use crate::config::{self, Config, MouseSettings, Vibration};
 use log::log;
 use pads::Command;
 use window::{Ask, Show, View};
@@ -321,7 +321,7 @@ impl App {
                 self.tray.pause.set_checked(on);
             }
             Ok(Ask::Mouse { on }) => self.tell(Command::Mouse(on)),
-            Ok(Ask::Sensitivity { percent, save }) => self.set_sensitivity(percent.min(100), save),
+            Ok(Ask::MouseSettings { mouse, save }) => self.set_mouse(mouse, save),
             Ok(Ask::Vibration { on, strength, save }) => {
                 self.vibrate(
                     Vibration {
@@ -359,12 +359,12 @@ impl App {
         self.tell(Command::Pause(on));
     }
 
-    fn set_sensitivity(&mut self, percent: u8, save: bool) {
-        self.config.mouse_sensitivity = percent;
-        self.tell(Command::Sensitivity(percent));
-        if save && let Err(e) = config::save_sensitivity(&self.path, percent) {
+    fn set_mouse(&mut self, mouse: MouseSettings, save: bool) {
+        self.config.mouse = mouse;
+        self.tell(Command::MouseSettings(mouse));
+        if save && let Err(e) = config::save_mouse(&self.path, mouse) {
             log!("{e}");
-            message(&format!("{e}\n\nThe pointer speed works until you quit."));
+            message(&format!("{e}\n\nThe mouse settings work until you quit."));
         }
     }
 

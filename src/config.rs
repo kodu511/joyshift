@@ -119,11 +119,42 @@ impl Looks {
     }
 }
 
-/// How fast the pointer moves in mouse mode.
-const SENSITIVITY: u8 = 50;
+/// How mouse mode feels. Everything is in percent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MouseSettings {
+    /// How fast the pointer moves, with either stick or only the left one.
+    pub speed: u8,
+    /// Whether the right stick has its own speed.
+    pub split: bool,
+    pub speed_right: u8,
+    /// How strong the taps are while scrolling and moving.
+    pub haptics: u8,
+}
 
-fn default_sensitivity() -> u8 {
-    SENSITIVITY
+impl Default for MouseSettings {
+    fn default() -> Self {
+        Self {
+            speed: 50,
+            split: false,
+            speed_right: 20,
+            haptics: 50,
+        }
+    }
+}
+
+impl MouseSettings {
+    /// The speed of the left and the right stick.
+    pub fn speeds(&self) -> [u8; 2] {
+        [self.speed, if self.split { self.speed_right } else { self.speed }]
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if [self.speed, self.speed_right, self.haptics].iter().any(|p| *p > 100) {
+            return Err("The numbers under \"mouse\" must be from 0 to 100".into());
+        }
+        Ok(())
+    }
 }
 
 /// The file as written on disk.
@@ -137,9 +168,12 @@ struct File {
     /// Missing from files made before vibration was added.
     #[serde(default)]
     vibration: Vibration,
-    /// In percent. Missing from files made before mouse mode had it.
-    #[serde(default = "default_sensitivity")]
-    mouse_sensitivity: u8,
+    /// Missing from files made before mouse mode was added.
+    #[serde(default)]
+    mouse: MouseSettings,
+    /// Where the first version of mouse mode kept the speed. Read, but no longer written.
+    #[serde(default, skip_serializing)]
+    mouse_sensitivity: Option<u8>,
     /// Missing from files made before version 1.0.
     #[serde(default)]
     looks: Looks,
@@ -155,8 +189,7 @@ pub struct Config {
     /// These switch the remote off whenever they are in front.
     pub games: Vec<String>,
     pub vibration: Vibration,
-    /// How fast the pointer moves in mouse mode, in percent.
-    pub mouse_sensitivity: u8,
+    pub mouse: MouseSettings,
     pub looks: Looks,
 }
 
@@ -203,7 +236,8 @@ fn default_file() -> File {
         video_apps: video_apps.map(String::from).into(),
         games: vec![],
         vibration: Vibration::default(),
-        mouse_sensitivity: SENSITIVITY,
+        mouse: MouseSettings::default(),
+        mouse_sensitivity: None,
         looks: Looks::default(),
     }
 }
@@ -224,9 +258,7 @@ impl TryFrom<File> for Config {
             buttons.insert(button(name)?, action);
         }
         file.looks.check()?;
-        if file.mouse_sensitivity > 100 {
-            return Err("mouse_sensitivity must be a number from 0 to 100".into());
-        }
+        file.mouse.check()?;
         // Files made before mouse mode was added do not mention it. A button that the file does mention is left alone.
         if !buttons.values().any(|a| *a == Action::MouseMode) {
             buttons.entry(MOUSE_MODE_BUTTON).or_insert(Action::MouseMode);
@@ -237,7 +269,7 @@ impl TryFrom<File> for Config {
             video_apps: file.video_apps,
             games: file.games,
             vibration: file.vibration,
-            mouse_sensitivity: file.mouse_sensitivity,
+            mouse: file.mouse,
             looks: file.looks,
         })
     }
@@ -359,8 +391,12 @@ pub fn load(path: &Path) -> Result<Config, String> {
 
 fn parse(text: &str) -> Result<File, String> {
     // Notepad may add a byte order mark, which the JSON reader rejects.
-    serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("config.json has a mistake in it: {e}"))
+    let mut file: File = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("config.json has a mistake in it: {e}"))?;
+    if let Some(speed) = file.mouse_sensitivity.take() {
+        file.mouse.speed = speed;
+    }
+    Ok(file)
 }
 
 /// Changes part of the file and returns the new settings. A file with a mistake is left alone.
@@ -378,8 +414,8 @@ pub fn save_vibration(path: &Path, vibration: Vibration) -> Result<Config, Strin
     change(path, |file| file.vibration = vibration)
 }
 
-pub fn save_sensitivity(path: &Path, percent: u8) -> Result<Config, String> {
-    change(path, |file| file.mouse_sensitivity = percent)
+pub fn save_mouse(path: &Path, mouse: MouseSettings) -> Result<Config, String> {
+    change(path, |file| file.mouse = mouse)
 }
 
 pub fn save_looks(path: &Path, looks: Looks) -> Result<Config, String> {
@@ -446,10 +482,15 @@ mod tests {
         let config = save_button(&path, "b", "keys:ctrl+f5").unwrap();
         assert_eq!(load(&path), Ok(config.clone()));
         assert_eq!(config.vibration, vibration);
-        assert_eq!(config.mouse_sensitivity, 50, "older files get the middle");
-        assert_eq!(save_sensitivity(&path, 80).unwrap().mouse_sensitivity, 80);
-        assert!(save_sensitivity(&path, 101).is_err());
-        assert_eq!(load(&path).unwrap().mouse_sensitivity, 80);
+        assert_eq!(config.mouse, MouseSettings::default(), "older files still work");
+        let mouse = MouseSettings {
+            speed: 80,
+            split: true,
+            ..config.mouse
+        };
+        assert_eq!(save_mouse(&path, mouse).unwrap().mouse, mouse);
+        assert!(save_mouse(&path, MouseSettings { haptics: 101, ..mouse }).is_err());
+        assert_eq!(load(&path).unwrap().mouse, mouse);
         assert_eq!(
             config.buttons,
             BTreeMap::from([
@@ -518,6 +559,29 @@ mod tests {
         }
         let moved = buttons(r#"{"ls":"mouse_mode"}"#);
         assert_eq!(moved, BTreeMap::from([("ls", Action::MouseMode)]));
+    }
+
+    #[test]
+    fn the_first_mouse_speed_setting_is_kept() {
+        let path = std::env::temp_dir().join(format!("joyshift-speed-{}.json", std::process::id()));
+        let old = with_buttons("{}").replacen('{', r#"{"mouse_sensitivity":70,"#, 1);
+        fs::write(&path, old).unwrap();
+        assert_eq!(load(&path).unwrap().mouse.speed, 70);
+        save_vibration(&path, Vibration::default()).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("mouse_sensitivity"));
+        assert_eq!(load(&path).unwrap().mouse.speed, 70);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_right_stick_follows_the_left_unless_split() {
+        let mut mouse = MouseSettings {
+            speed: 70,
+            ..Default::default()
+        };
+        assert_eq!(mouse.speeds(), [70, 70]);
+        mouse.split = true;
+        assert_eq!(mouse.speeds(), [70, 20]);
     }
 
     #[test]

@@ -19,10 +19,11 @@ use super::{
     window::Show,
 };
 use crate::{
-    config::{Config, Vibration},
+    config::{Config, MouseSettings, Vibration},
     engine::Engine,
     mouse::Mouse,
     rumble::Motors,
+    taps::Taps,
 };
 
 pub enum Command {
@@ -31,8 +32,7 @@ pub enum Command {
     Mouse(bool),
     Config(Config),
     Vibration(Vibration),
-    /// The pointer speed in mouse mode, in percent.
-    Sensitivity(u8),
+    MouseSettings(MouseSettings),
     /// Send the window everything, now and as it changes.
     WindowOpened,
     WindowClosed,
@@ -78,8 +78,9 @@ impl Pad {
     }
 }
 
-/// Vibrates every controller along with the sound.
+/// Vibrates every controller, along with the sound and with taps.
 struct Vibrator {
+    taps: Taps,
     settings: Vibration,
     listener: Option<Listener>,
     next: Instant,
@@ -96,6 +97,7 @@ impl Vibrator {
     fn new(settings: Vibration) -> Self {
         let now = Instant::now();
         let mut new = Self {
+            taps: Taps::default(),
             settings,
             listener: None,
             next: now,
@@ -140,15 +142,16 @@ impl Vibrator {
             Some(listener) if !paused && !self.game => listener.motors(),
             _ => Motors::default(),
         };
-        let run = motors != Motors::default();
+        let scale = f32::from(self.settings.strength) / 100.0;
+        // The window shows only the sound. Taps would look like beats there.
+        self.shown = [motors.low * scale, motors.high * scale];
+        let taps = self.taps.motors(now);
+        let run = motors != Motors::default() || taps != [0.0; 2];
         if !run && !self.running {
-            self.shown = [0.0; 2];
             return; // already still, so leave the controller alone
         }
         self.running = run;
-        let scale = f32::from(self.settings.strength) / 100.0;
-        self.shown = [motors.low * scale, motors.high * scale];
-        let power = self.shown.map(|motor| (motor * f32::from(u16::MAX)) as u16);
+        let power = [0, 1].map(|side| (self.shown[side].max(taps[side]) * f32::from(u16::MAX)) as u16);
         if run && power == self.sent.0 && now < self.sent.1 + REPEAT_EVERY {
             return;
         }
@@ -164,7 +167,7 @@ impl Vibrator {
 /// Moves the pointer and scrolls while mouse mode is on.
 struct Pointer {
     mouse: Mouse,
-    sensitivity: u8,
+    settings: MouseSettings,
     next_game_check: Instant,
     game: bool,
     /// What the tray and the window were told last.
@@ -177,6 +180,7 @@ impl Pointer {
         now: Instant,
         engine: &mut Engine<Windows>,
         pads: &HashMap<SDL_JoystickID, Pad>,
+        taps: &mut Taps,
         show: &dyn Fn(Show),
     ) {
         let on = engine.mouse_mode();
@@ -210,8 +214,12 @@ impl Pointer {
                 ]
             })
             .collect();
-        let trigger = pads.values().any(|pad| pad.pulled.contains(&true));
-        output::move_mouse(self.mouse.update(now, &sticks, trigger, self.sensitivity));
+        let triggers = [0, 1].map(|side| pads.values().any(|pad| pad.pulled[side]));
+        let motion = self.mouse.update(now, &sticks, triggers, self.settings.speeds());
+        output::move_mouse(motion);
+        if let Some((side, strength)) = motion.tap {
+            taps.tap(side, strength * f32::from(self.settings.haptics) / 100.0, now);
+        }
     }
 }
 
@@ -409,7 +417,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
     let (steps, inbox) = sync_channel(8);
     thread::spawn(move || brightness::worker(inbox));
     let mut vibrator = Vibrator::new(config.vibration);
-    let sensitivity = config.mouse_sensitivity;
+    let settings = config.mouse;
     let mut engine = Engine::new(config, Windows::new(steps));
     let mut pads: HashMap<SDL_JoystickID, Pad> = HashMap::new();
     let mut mirror = Mirror {
@@ -421,7 +429,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
     };
     let mut pointer = Pointer {
         mouse: Mouse::default(),
-        sensitivity,
+        settings,
         next_game_check: Instant::now(),
         game: false,
         shown: None,
@@ -440,14 +448,14 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             Ok(Command::Config(config)) => {
                 log!("buttons reloaded");
                 vibrator.set(config.vibration);
-                pointer.sensitivity = config.mouse_sensitivity;
+                pointer.settings = config.mouse;
                 engine.set_config(config);
             }
             Ok(Command::Vibration(settings)) => {
                 log!("vibration: {settings:?}");
                 vibrator.set(settings);
             }
-            Ok(Command::Sensitivity(percent)) => pointer.sensitivity = percent,
+            Ok(Command::MouseSettings(settings)) => pointer.settings = settings,
             Ok(Command::WindowOpened) => {
                 mirror.open = true;
                 pointer.shown = None;
@@ -536,7 +544,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             }
         }
         engine.tick(now);
-        pointer.update(now, &mut engine, &pads, show);
+        pointer.update(now, &mut engine, &pads, &mut vibrator.taps, show);
         vibrator.update(now, engine.config(), engine.output.paused, &pads);
         mirror.update(now, &pads, &mut engine, vibrator.shown);
         thread::sleep(POLL);

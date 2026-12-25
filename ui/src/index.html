@@ -34,10 +34,7 @@
 <footer>
   <p id="readout" aria-live="polite"></p>
   <div id="controls">
-    <div class="setting">
-      <label class="switch"><input type="checkbox" id="mouse" role="switch"><span>Mouse mode</span></label>
-      <label class="strength" title="Pointer speed"><span class="sr">Pointer speed</span><input type="range" id="speed" min="0" max="100" step="5"><output id="speed-percent"></output></label>
-    </div>
+    <button id="mouse-tab" aria-expanded="false" aria-controls="mouse-panel"><i></i>Mouse mode</button>
     <div class="setting">
       <label class="switch"><input type="checkbox" id="vibrate" role="switch"><span>Vibrate with sound</span></label>
       <label class="strength"><span class="sr">Vibration strength</span><input type="range" id="strength" min="5" max="100" step="5"><output id="percent"></output></label>
@@ -46,6 +43,15 @@
     <button id="pause" aria-pressed="false">Pause</button>
   </div>
 </footer>
+
+<section id="mouse-panel" aria-label="Mouse mode" hidden>
+  <label class="switch"><span>Mouse mode</span><input type="checkbox" id="mouse" role="switch"></label>
+  <p id="mouse-how"></p>
+  <label class="percent"><span id="speed-name">Pointer speed</span><input type="range" id="speed" min="0" max="100" step="5"><output></output></label>
+  <label class="percent" id="speed-right-row"><span>Right stick</span><input type="range" id="speed-right" min="0" max="100" step="5"><output></output></label>
+  <label class="switch"><span>Separate speed for each stick</span><input type="checkbox" id="split" role="switch"></label>
+  <label class="percent"><span>Haptics</span><input type="range" id="haptics" min="0" max="100" step="5"><output></output></label>
+</section>
 
 <form id="editor" hidden>
   <h2 id="editor-title"></h2>

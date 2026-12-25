@@ -258,11 +258,19 @@ function writeReadout(action) {
     : app.mouse ? `Sticks move, ${buttonName('lb')} and ${buttonName('rb')} click. Hold a trigger to scroll.`
     : `Hold ${hold} to control your PC.`;
 }
+/** The button that switches mouse mode. */
+function mouseButton() {
+  const found = Object.entries(app.config?.buttons ?? {}).find(([, action]) => action === 'mouse_mode');
+  return found ? buttonName(found[0]).replace(/^(?=[A-Z][a-z])./, c => c.toLowerCase()) : 'a button you choose';
+}
 function refresh() {
   wake();
   pad.state.straight = app.shifted || app.editing;
   body.classList.toggle('shifted', app.shifted);
   body.classList.toggle('editing', app.editing);
+  body.classList.toggle('mousing', app.mouse);
+  $('mouse-how').textContent = `Turn it on or off with ${buttonName(app.config?.activate ?? 'view')} + ${mouseButton()}. Sticks move, ${buttonName('lb')} and ${buttonName('rb')} click. Hold a trigger to scroll.`;
+  $('readout').hidden = !$('mouse-panel').hidden; // the panel covers it
   $('edit').textContent = app.editing ? 'Done' : 'Change buttons';
   $('edit').setAttribute('aria-pressed', app.editing);
   $('pause').textContent = app.paused ? 'Resume' : 'Pause';
@@ -276,19 +284,31 @@ function writeVibration() {
   $('strength').style.setProperty('--fill', (strength - 5) / 95 * 100 + '%');
   $('percent').textContent = strength + '%';
 }
-function writeSpeed() {
-  const percent = app.config.mouse_sensitivity;
-  $('speed').value = percent;
-  $('speed').style.setProperty('--fill', percent + '%');
-  $('speed-percent').textContent = percent + '%';
+const PERCENTS = { 'speed': 'speed', 'speed-right': 'speed_right', 'haptics': 'haptics' };
+function writeMouse() {
+  const mouse = app.config.mouse;
+  for (const [id, field] of Object.entries(PERCENTS)) {
+    $(id).value = mouse[field];
+    $(id).style.setProperty('--fill', mouse[field] + '%');
+    $(id).nextElementSibling.textContent = mouse[field] + '%';
+  }
+  $('split').checked = mouse.split;
+  $('speed-right-row').hidden = !mouse.split;
+  $('speed-name').textContent = mouse.split ? 'Left stick' : 'Pointer speed';
 }
-function changeSpeed(save) {
-  app.config.mouse_sensitivity = Number($('speed').value);
-  writeSpeed();
-  send({ type: 'sensitivity', percent: app.config.mouse_sensitivity, save });
+function changeMouse(save) {
+  app.config.mouse = { split: $('split').checked, ...Object.fromEntries(Object.entries(PERCENTS).map(([id, field]) => [field, Number($(id).value)])) };
+  writeMouse();
+  send({ type: 'mousesettings', mouse: app.config.mouse, save });
 }
-$('speed').addEventListener('input', () => changeSpeed(false));
-$('speed').addEventListener('change', () => changeSpeed(true));
+for (const id of Object.keys(PERCENTS)) {
+  $(id).addEventListener('input', () => changeMouse(false));
+  $(id).addEventListener('change', () => changeMouse(true));
+}
+$('split').addEventListener('change', () => changeMouse(true));
+/** Stays open until it is closed, so that the speed can be tried while changing it. */
+function openMouse(open) { $('mouse-panel').hidden = !open; $('mouse-tab').setAttribute('aria-expanded', open); refresh(); }
+$('mouse-tab').addEventListener('click', () => { closeEditor(); openMouse($('mouse-panel').hidden); });
 function changeVibration(save) {
   app.config.vibration = { on: $('vibrate').checked, strength: Number($('strength').value) };
   writeVibration();
@@ -299,7 +319,7 @@ $('strength').addEventListener('input', () => changeVibration(false));
 $('strength').addEventListener('change', () => changeVibration(true));
 $('pause').addEventListener('click', () => { app.paused = !app.paused; send({ type: 'pause', on: app.paused }); refresh(); });
 $('mouse').addEventListener('change', () => send({ type: 'mouse', on: $('mouse').checked })); // Rust answers with "mouse"
-$('edit').addEventListener('click', () => { app.editing = !app.editing; closeEditor(); app.actionUntil = 0; writeLabels(); refresh(); });
+$('edit').addEventListener('click', () => { app.editing = !app.editing; closeEditor(); openMouse(false); app.actionUntil = 0; writeLabels(); refresh(); });
 
 // ---- Look and wave color ---------------------------------------------------
 
@@ -397,7 +417,7 @@ function closeEditor() {
 $('action').addEventListener('change', () => { showDetail(); if (DETAIL[$('action').value]) { $('detail').value = ''; $('detail').focus(); } });
 $('cancel').addEventListener('click', closeEditor);
 addEventListener('contextmenu', e => e.preventDefault());
-addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('default-looks').hidden) { openDefaults(false); $('defaults').focus(); } else if (!$('editor').hidden) closeEditor(); else if (app.editing) $('edit').click(); } });
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('default-looks').hidden) { openDefaults(false); $('defaults').focus(); } else if (!$('mouse-panel').hidden) { openMouse(false); $('mouse-tab').focus(); } else if (!$('editor').hidden) closeEditor(); else if (app.editing) $('edit').click(); } });
 $('editor').addEventListener('submit', e => {
   e.preventDefault();
   const kind = $('action').value;
@@ -410,7 +430,7 @@ $('editor').addEventListener('submit', e => {
 const ORDER = ['a', 'b', 'x', 'y', 'lb', 'rb', 'up', 'down', 'left', 'right', 'view', 'menu', 'home', 'ls', 'rs'];
 let rise = 0, lastBeat = -1, lastTick = -1;
 const receive = {
-  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeSpeed(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
+  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeMouse(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
   rejected(m) { $('editor-error').textContent = m.error; },
   pad(m) {
     Object.assign(app, { connected: m.connected, name: m.name, kind: m.kind });
