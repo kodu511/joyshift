@@ -6,6 +6,7 @@ mod games;
 mod log;
 mod output;
 mod pads;
+mod switcher;
 mod window;
 
 use std::{
@@ -71,6 +72,13 @@ pub fn run() {
     };
     if already_running {
         return message("JoyShift is already running. Click its icon near the clock to open it.");
+    }
+    #[cfg(feature = "simulate")]
+    if std::env::args().any(|a| a == "switcher") {
+        // The window library makes sizes exact on screens with scaling. This makes it do that.
+        let _events = EventLoopBuilder::<Event>::with_user_event().build();
+        log::start(Path::new("switcher-log.txt"));
+        return switcher::try_out();
     }
     if let Err(e) = start() {
         log!("{e}");

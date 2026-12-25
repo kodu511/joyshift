@@ -1,0 +1,617 @@
+//! The window switcher: a row of the open windows that the stick moves through.
+
+mod draw;
+mod windows;
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use ::windows::Win32::{
+    System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+    UI::HiDpi::GetDpiForSystem,
+};
+
+use super::log::log;
+use crate::switcher::{Corners, Place, Row, arrange, card_size, mix, mix_corners, rectangle, settle};
+use draw::{Card, Painter, Target, Texture};
+use windows::{Desktop, Picture, Screenshot, Window};
+
+#[derive(Debug)]
+enum Ask {
+    Open,
+    Step(i32),
+    Pick,
+    Cancel,
+}
+
+pub enum Happened {
+    /// The row moved by one, to the left (-1) or to the right (1).
+    Moved(i32),
+    /// There are no more windows that way.
+    End(i32),
+    Closed,
+}
+
+/// Talks to the thread that shows the switcher.
+pub struct Switcher {
+    asks: Sender<Ask>,
+    happened: Receiver<Happened>,
+    open: bool,
+}
+
+impl Switcher {
+    pub fn start() -> Self {
+        let (asks, inbox) = channel();
+        let (tell, happened) = channel();
+        thread::spawn(move || run(&inbox, &tell));
+        Self {
+            asks,
+            happened,
+            open: false,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    fn ask(&self, ask: Ask) {
+        // Fails only if the switcher could not start, which it logs itself.
+        let _ = self.asks.send(ask);
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+        self.ask(Ask::Open);
+    }
+
+    pub fn step(&self, direction: i32) {
+        self.ask(Ask::Step(direction));
+    }
+
+    /// Goes to the window in the middle.
+    pub fn pick(&self) {
+        self.ask(Ask::Pick);
+    }
+
+    /// Goes back to the window that was in front.
+    pub fn cancel(&self) {
+        self.ask(Ask::Cancel);
+    }
+
+    /// What happened since the last call.
+    pub fn news(&mut self) -> Vec<Happened> {
+        let news: Vec<_> = self.happened.try_iter().collect();
+        if news.iter().any(|n| matches!(n, Happened::Closed)) {
+            self.open = false;
+        }
+        news
+    }
+}
+
+fn run(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
+    // Icons need it.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // Made ahead, so that the first press opens the switcher at once.
+    let mut painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
+    while let Ok(ask) = asks.recv() {
+        if !matches!(ask, Ask::Open) {
+            continue; // came just after the switcher closed
+        }
+        if painter.is_none() {
+            painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
+        }
+        if let Some(ready) = &painter
+            && let Err(e) = show(ready, asks, tell)
+        {
+            log!("switcher: {e}");
+            painter = None; // the graphics driver may have restarted
+        }
+        if tell.send(Happened::Closed).is_err() {
+            return;
+        }
+    }
+}
+
+/// A window in the row.
+struct Item {
+    window: Window,
+    size: [f32; 2],
+    picture: Option<Texture>,
+    /// When the picture arrived. It fades in over the icon.
+    since: Option<Instant>,
+    icon: Option<Texture>,
+    title: Option<Texture>,
+    /// Where it was drawn last.
+    before: Option<Corners>,
+}
+
+enum Found {
+    Icon(Picture),
+    Title(Picture),
+    Photo(Picture),
+}
+
+/// How long the camera's shutter stays open. Longer gives more blur.
+const SHUTTER: f32 = 0.017;
+/// The switcher closes by itself after this long without a move.
+const UNUSED: Duration = Duration::from_secs(20);
+/// Longer than the wait between two steps of a held stick.
+const BUMP_AGAIN: Duration = Duration::from_millis(450);
+/// How long picking takes, and when the fade into the real window starts, in seconds.
+const CLOSING: f32 = 0.34;
+const FADE_FROM: f32 = 0.22;
+
+/// Gets pictures, icons and titles on other threads, nearest window first.
+fn gather(windows: &[Window], have_first: bool, scale: f32, widest: i32) -> Receiver<(usize, Found)> {
+    let (send, found) = channel();
+    let windows: Arc<[Window]> = windows.into();
+    let small = |size: f32| (size * scale) as i32;
+    let (icon_size, title_size) = (small(96.0), small(19.0));
+    {
+        let (send, windows) = (send.clone(), windows.clone());
+        thread::spawn(move || {
+            for (i, window) in windows.iter().enumerate() {
+                if let Some(title) = windows::write(&window.title, title_size, widest) {
+                    let _ = send.send((i, Found::Title(title)));
+                }
+            }
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            for (i, window) in windows.iter().enumerate() {
+                if let Some(icon) = windows::icon(window, icon_size) {
+                    let _ = send.send((i, Found::Icon(icon)));
+                }
+            }
+        });
+    }
+    let next = Arc::new(AtomicUsize::new(usize::from(have_first)));
+    // Several at once, so that one slow program does not hold up the rest.
+    for _ in 0..3 {
+        let (send, windows, next) = (send.clone(), windows.clone(), next.clone());
+        thread::spawn(move || {
+            while let Some((i, window)) = {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                windows.get(i).map(|w| (i, w))
+            } {
+                if let Some(photo) = windows::photograph(window)
+                    && send.send((i, Found::Photo(photo))).is_err()
+                {
+                    return; // the switcher closed
+                }
+            }
+        });
+    }
+    found
+}
+
+/// The end of the switcher: which window grows back to its real place.
+struct Closing {
+    at: Instant,
+    to: Option<usize>,
+}
+
+fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Result<(), String> {
+    let text = |e: ::windows::core::Error| e.to_string();
+    let pressed = Instant::now();
+    let Desktop {
+        windows,
+        in_front,
+        screen,
+    } = windows::look();
+    if windows.is_empty() {
+        log!("switcher: no windows are open");
+        return Ok(());
+    }
+    let shot = Screenshot::take(screen).ok_or("could not copy the screen")?;
+    let behind = painter
+        .upload(&shot.whole().ok_or("the screen has no size")?)
+        .map_err(text)?;
+    let mut target = Target::new(painter, screen).map_err(text)?;
+    let size = target.size;
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+
+    // The window in front is already in the copy of the screen, so it can start to move at once.
+    let first = (in_front && windows[0].area.is_inside(&screen, 1))
+        .then(|| shot.part(windows[0].area))
+        .flatten()
+        .and_then(|p| painter.upload(&p).ok());
+    drop(shot);
+    let found = gather(&windows, first.is_some(), scale, (size[0] * 0.45) as i32);
+    let mut items: Vec<Item> = windows
+        .into_iter()
+        .map(|window| Item {
+            size: card_size([window.area.width as f32, window.area.height as f32], size),
+            window,
+            picture: None,
+            since: None,
+            icon: None,
+            title: None,
+            before: None,
+        })
+        .collect();
+    items[0].picture = first;
+    let sizes: Vec<_> = items.iter().map(|i| i.size).collect();
+
+    let mut row = Row::new(items.len());
+    let start = Instant::now();
+    let (mut now, mut last_used) = (start, start);
+    let mut closing: Option<Closing> = None;
+    let mut bumped: Option<Instant> = None;
+    let (mut frames, mut slow) = (0, 0);
+    loop {
+        #[cfg(feature = "simulate")]
+        let asks_now = asks.try_iter().filter(|_| !films()).chain(script(frames));
+        #[cfg(not(feature = "simulate"))]
+        let asks_now = asks.try_iter();
+        for ask in asks_now {
+            last_used = now;
+            match ask {
+                _ if closing.is_some() => {}
+                Ask::Open => {}
+                Ask::Step(direction) => {
+                    if row.is_last(direction) {
+                        // A stick held against the end bumps once, not over and over.
+                        let again = bumped.replace(now).is_some_and(|at| now - at < BUMP_AGAIN);
+                        if !again {
+                            row.bump(direction);
+                            let _ = tell.send(Happened::End(direction));
+                        }
+                    } else {
+                        row.step(direction);
+                        let _ = tell.send(Happened::Moved(direction));
+                    }
+                }
+                Ask::Pick => {
+                    let chosen = row.chosen();
+                    let window = &items[chosen].window;
+                    // It comes to the front behind the switcher, so it is there when the switcher is gone.
+                    let done = windows::bring_to_front(window);
+                    log!("switcher: chose {} of {}, in front: {done}", chosen + 1, items.len());
+                    closing = Some(Closing {
+                        at: now,
+                        to: Some(chosen),
+                    });
+                }
+                Ask::Cancel => closing = Some(cancel(&mut row, in_front, now)),
+            }
+        }
+        if (target.clicked() || now - last_used > UNUSED) && closing.is_none() {
+            closing = Some(cancel(&mut row, in_front, now));
+        }
+        // One at a time, as a large picture takes a good part of a frame.
+        if let Ok((i, found)) = found.try_recv() {
+            let item = &mut items[i];
+            match found {
+                Found::Icon(p) => item.icon = painter.upload(&p).ok(),
+                Found::Title(p) => item.title = painter.upload(&p).ok(),
+                Found::Photo(p) => {
+                    item.picture = painter.upload(&p).ok();
+                    item.since = Some(now);
+                }
+            }
+        }
+
+        let before = now;
+        now = next_frame(before);
+        let passed = (now - before).as_secs_f32();
+        frames += 1;
+        slow += i32::from(passed > 0.025);
+        // After a hiccup the row goes on from where it was, instead of jumping.
+        let passed = passed.clamp(0.0005, 0.05);
+        row.advance(passed);
+
+        let opened = settle((now - start).as_secs_f32(), 15.0);
+        let ending = closing.as_ref().map_or(0.0, |c| (now - c.at).as_secs_f32());
+        let closed = if closing.is_some() { settle(ending, 21.0) } else { 0.0 };
+        let scene = Scene {
+            painter,
+            target: &target,
+            screen: [screen.left as f32, screen.top as f32],
+            scale,
+            now,
+            opened,
+            closed,
+            to: closing.as_ref().and_then(|c| c.to),
+            shutter: (SHUTTER / passed).min(1.3),
+        };
+        painter.backdrop(&target, &behind, opened * (1.0 - closed));
+        scene.draw(&mut items, &arrange(&sizes, row.at, size), row.at);
+        if ending > FADE_FROM {
+            target.fade(((CLOSING - ending) / (CLOSING - FADE_FROM)).clamp(0.0, 1.0));
+        }
+        #[cfg(feature = "simulate")]
+        save_frame(&target, painter, frames);
+        target.present().map_err(text)?;
+        if frames == 1 {
+            log!(
+                "switcher: opened with {} windows after {} ms",
+                items.len(),
+                pressed.elapsed().as_millis()
+            );
+        }
+        if ending >= CLOSING {
+            log!(
+                "switcher: closed, {slow} of {frames} frames were slow, {} pictures, {} icons, {} titles, fades: {}",
+                items.iter().filter(|i| i.picture.is_some()).count(),
+                items.iter().filter(|i| i.icon.is_some()).count(),
+                items.iter().filter(|i| i.title.is_some()).count(),
+                target.can_fade()
+            );
+            return Ok(());
+        }
+    }
+}
+
+fn cancel(row: &mut Row, in_front: bool, now: Instant) -> Closing {
+    log!("switcher: canceled");
+    row.choose(0);
+    Closing {
+        at: now,
+        to: in_front.then_some(0),
+    }
+}
+
+#[cfg(not(feature = "simulate"))]
+fn next_frame(before: Instant) -> Instant {
+    // The screen sets the pace. This is for when it does not, such as while it is off.
+    if before.elapsed() < Duration::from_millis(2) {
+        thread::sleep(Duration::from_millis(3));
+    }
+    Instant::now()
+}
+
+/// Opens the switcher, moves through it and goes back, without touching anything else on the PC.
+#[cfg(feature = "simulate")]
+pub fn try_out() {
+    let mut switcher = Switcher::start();
+    let wait = |ms| thread::sleep(Duration::from_millis(ms));
+    wait(1500);
+    switcher.open();
+    wait(1200);
+    for direction in [1, 1, 1, -1] {
+        switcher.step(direction);
+        wait(450);
+    }
+    switcher.cancel();
+    for _ in 0..40 {
+        wait(100);
+        switcher.news();
+        if !switcher.is_open() {
+            return;
+        }
+    }
+    log!("switcher: did not close");
+}
+
+#[cfg(feature = "simulate")]
+fn films() -> bool {
+    std::env::var_os("JOYSHIFT_FRAMES").is_some()
+}
+
+/// While frames are saved, moves happen at fixed frames.
+#[cfg(feature = "simulate")]
+fn script(frame: i32) -> Option<Ask> {
+    match frame {
+        30 | 62 | 70 => Some(Ask::Step(1)),
+        92 => Some(Ask::Step(-1)),
+        122 => Some(Ask::Pick),
+        _ => None,
+    }
+    .filter(|_| films())
+}
+
+/// With JOYSHIFT_FRAMES set, every frame counts as a 60th of a second, however long it took.
+#[cfg(feature = "simulate")]
+fn next_frame(before: Instant) -> Instant {
+    if films() {
+        before + Duration::from_micros(16_667)
+    } else {
+        Instant::now()
+    }
+}
+
+/// Saves what is drawn as raw pixels in the folder that JOYSHIFT_FRAMES names.
+#[cfg(feature = "simulate")]
+fn save_frame(target: &Target, painter: &Painter, number: i32) {
+    if let Some(folder) = std::env::var_os("JOYSHIFT_FRAMES") {
+        let picture = target.read_back(painter).expect("the frame can be read");
+        let name = format!("{number:04}-{}x{}.bgra", picture.width, picture.height);
+        std::fs::write(std::path::Path::new(&folder).join(name), picture.pixels).expect("the frame can be saved");
+    }
+}
+
+/// Everything that is the same for all windows in one frame.
+struct Scene<'a> {
+    painter: &'a Painter,
+    target: &'a Target,
+    /// The top left of the screen on the desktop.
+    screen: [f32; 2],
+    scale: f32,
+    now: Instant,
+    opened: f32,
+    closed: f32,
+    to: Option<usize>,
+    /// How much of the movement since the last frame the camera sees.
+    shutter: f32,
+}
+
+impl Scene<'_> {
+    fn draw(&self, items: &mut [Item], places: &[Place], at: f32) {
+        // From the sides to the middle, so that nearer windows cover those behind.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by(|a, b| (*b as f32 - at).abs().total_cmp(&(*a as f32 - at).abs()));
+        if let Some(to) = self.to {
+            order.retain(|i| *i != to);
+            order.push(to);
+        }
+        for i in order {
+            self.item(i, &mut items[i], places[i], at);
+        }
+    }
+
+    fn item(&self, i: usize, item: &mut Item, place: Place, at: f32) {
+        let [width, _] = self.target.size;
+        let area = item.window.area;
+        let real = rectangle(
+            area.left as f32 - self.screen[0],
+            area.top as f32 - self.screen[1],
+            area.width as f32,
+            area.height as f32,
+        );
+        let side = (i as f32 - at).clamp(-1.0, 1.0);
+        // The window in front shrinks into the row. The others come in from the side.
+        let opened = self.opened;
+        let shrinks = i == 0 && item.picture.is_some() && item.since.is_none();
+        let (mut corners, mut alpha) = if shrinks {
+            (mix_corners(real, place.corners, opened), place.alpha)
+        } else {
+            let away = (1.0 - opened) * width * 0.16;
+            (slide_by(place.corners, away), place.alpha * opened)
+        };
+        let mut row_part = opened;
+        if self.closed > 0.0 {
+            row_part *= 1.0 - self.closed;
+            if self.to == Some(i) {
+                corners = mix_corners(corners, real, self.closed);
+                alpha = mix(alpha, 1.0, self.closed);
+            } else {
+                corners = slide_by(corners, side * self.closed * width * 0.12);
+                alpha *= (1.0 - self.closed * 1.4).max(0.0);
+            }
+        }
+        let last = item.before.replace(corners).unwrap_or(corners);
+        if alpha <= 0.002 {
+            return;
+        }
+        let before = mix_corners(corners, last, self.shutter);
+        // Maximized windows have square corners.
+        let radius = if item.window.maximized { 8.0 * row_part } else { 8.0 } * self.scale;
+        // How wide the card really is now, for its corners and edge.
+        let wide = |c: &Corners| {
+            (
+                (c[1][0] - c[0][0]).abs(),
+                (c[3][1] - c[0][1]).abs().max((c[2][1] - c[1][1]).abs()),
+            )
+        };
+        let (w, h) = if self.closed > 0.0 || shrinks {
+            wide(&corners)
+        } else {
+            (item.size[0], item.size[1])
+        };
+        let card = Card {
+            corners,
+            before,
+            size: [w.max(1.0), h.max(1.0)],
+            radius,
+            alpha,
+            // The windows at the sides step back a little.
+            light: mix(1.0, mix(0.6, 1.0, place.near), row_part),
+            edge: 0.16 * place.near * row_part,
+            texture: None,
+        };
+        let painter = self.painter;
+        painter.shadow(
+            self.target,
+            &Card {
+                alpha: alpha * row_part.max(0.3),
+                ..card
+            },
+            mix(30.0, 56.0, place.near) * self.scale,
+        );
+        let shown = item
+            .since
+            .map_or(1.0, |since| settle((self.now - since).as_secs_f32(), 22.0));
+        if item.picture.is_none() || shown < 0.99 {
+            painter.card(self.target, &card);
+            if let Some(icon) = &item.icon {
+                painter.card(self.target, &self.on_card(&card, icon));
+            }
+        }
+        if let Some(picture) = &item.picture {
+            painter.card(
+                self.target,
+                &Card {
+                    alpha: alpha * shown,
+                    texture: Some(picture),
+                    ..card
+                },
+            );
+        }
+        self.title(item, &card, place.near * place.near * row_part);
+    }
+
+    /// The icon in the middle of a window that has no picture.
+    fn on_card<'a>(&self, card: &Card, icon: &'a Texture) -> Card<'a> {
+        let part = [icon.width / card.size[0], icon.height / card.size[1]].map(|p| p.min(0.5) / 2.0);
+        let inside = |c: &Corners| -> Corners {
+            let at = |u: f32, v: f32| {
+                let (top, bottom) = (mix_point(c[0], c[1], u), mix_point(c[3], c[2], u));
+                mix_point(top, bottom, v)
+            };
+            let [u, v] = part;
+            [
+                at(0.5 - u, 0.5 - v),
+                at(0.5 + u, 0.5 - v),
+                at(0.5 + u, 0.5 + v),
+                at(0.5 - u, 0.5 + v),
+            ]
+        };
+        Card {
+            corners: inside(&card.corners),
+            before: inside(&card.before),
+            size: [icon.width, icon.height],
+            radius: 0.0,
+            alpha: card.alpha,
+            light: card.light,
+            edge: 0.0,
+            texture: Some(icon),
+        }
+    }
+
+    /// The icon and the title below the window in the middle.
+    fn title(&self, item: &Item, card: &Card, alpha: f32) {
+        let Some(title) = &item.title else { return };
+        let middle = |c: &Corners| (c[0][0] + c[1][0] + c[2][0] + c[3][0]) / 4.0;
+        let (now, before) = (middle(&card.corners), middle(&card.before));
+        let icon = if item.icon.is_some() { 24.0 * self.scale } else { 0.0 };
+        let gap = icon * 0.42;
+        // Whole pixels keep letters sharp while the row rests.
+        let left = (now - (icon + gap + title.width) / 2.0).round();
+        let line = (card.corners[3][1].max(card.corners[2][1]) + 34.0 * self.scale).round();
+        let put = |x: f32, w: f32, h: f32, texture| {
+            let corners = rectangle(x, (line - h / 2.0).round(), w, h);
+            self.painter.card(
+                self.target,
+                &Card {
+                    corners,
+                    before: slide_by(corners, before - now),
+                    size: [w, h],
+                    radius: 0.0,
+                    alpha,
+                    light: 1.0,
+                    edge: 0.0,
+                    texture: Some(texture),
+                },
+            );
+        };
+        if let Some(picture) = &item.icon {
+            put(left, icon, icon, picture);
+        }
+        put(left + icon + gap, title.width, title.height, title);
+    }
+}
+
+fn slide_by(c: Corners, by: f32) -> Corners {
+    c.map(|[x, y]| [x + by, y])
+}
+
+fn mix_point(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [mix(a[0], b[0], t), mix(a[1], b[1], t)]
+}

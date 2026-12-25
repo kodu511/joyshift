@@ -16,13 +16,15 @@ use super::{
     brightness, games,
     log::log,
     output::{self, Windows},
+    switcher::{Happened, Switcher},
     window::Show,
 };
 use crate::{
     config::{Config, MouseSettings, Vibration},
-    engine::Engine,
+    engine::{Engine, Output},
     mouse::Mouse,
     rumble::Motors,
+    switcher::{Chord, Stepper, bump, sweep},
     taps::Taps,
 };
 
@@ -170,6 +172,8 @@ struct Pointer {
     settings: MouseSettings,
     next_game_check: Instant,
     game: bool,
+    /// The window switcher has the sticks.
+    switching: bool,
     /// What the tray and the window were told last.
     shown: Option<bool>,
 }
@@ -197,7 +201,7 @@ impl Pointer {
             // A game reads the sticks itself.
             self.game = games::in_front(engine.config()).is_some();
         }
-        engine.set_mouse_waits(engine.output.paused || self.game);
+        engine.set_mouse_waits(engine.output.paused || self.game || self.switching);
         if !engine.mouse_works() {
             self.mouse = Mouse::default();
             return;
@@ -220,6 +224,99 @@ impl Pointer {
         if let Some((side, strength)) = motion.tap {
             taps.tap(side, strength * f32::from(self.settings.haptics) / 100.0, now);
         }
+    }
+}
+
+/// Opens the window switcher when both triggers are pressed, and moves it with a stick.
+struct Changer {
+    switcher: Switcher,
+    chord: Chord,
+    stepper: Stepper,
+    /// Taps still to come: when, which side, and how strong.
+    taps: Vec<(Instant, usize, f32)>,
+}
+
+impl Changer {
+    fn new() -> Self {
+        Self {
+            switcher: Switcher::start(),
+            chord: Chord::default(),
+            stepper: Stepper::new(Instant::now(), 0.0),
+            taps: vec![],
+        }
+    }
+
+    /// Takes a button press while the switcher is open. Returns false if the press is not for it.
+    fn press(&self, button: &str) -> bool {
+        match button {
+            _ if !self.switcher.is_open() => return false,
+            "a" => self.switcher.pick(),
+            "b" => self.switcher.cancel(),
+            _ => {}
+        }
+        true
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        engine: &mut Engine<Windows>,
+        pads: &HashMap<SDL_JoystickID, Pad>,
+        taps: &mut Taps,
+        haptics: u8,
+    ) {
+        let axis = |pad: &Pad, axis| f32::from(unsafe { SDL_GetGamepadAxis(pad.handle.as_ptr(), axis) }) / 32767.0;
+        let stick = pads
+            .values()
+            .flat_map(|pad| [SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_RIGHTX].map(|a| axis(pad, a)))
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap_or(0.0);
+        // Both on the same controller.
+        let pulled = pads
+            .values()
+            .map(|pad| pad.pulled)
+            .max_by_key(|p| p.iter().filter(|p| **p).count());
+        let both = self.chord.update(now, pulled.unwrap_or_default());
+        if self.switcher.is_open() {
+            if both {
+                self.switcher.pick();
+            } else if engine.output.paused || pads.is_empty() {
+                self.switcher.cancel();
+            }
+            let step = self.stepper.update(now, stick);
+            if step != 0 {
+                self.switcher.step(step);
+            }
+        } else if both && !engine.is_active() {
+            // While the activate button is held, the triggers have their own actions.
+            let config = engine.config().clone();
+            if !engine.output.blocked(&config) {
+                self.stepper = Stepper::new(now, stick);
+                self.switcher.open();
+            }
+        }
+        // As strong as the haptics of mouse mode, which are in the middle at 50.
+        let strength = f32::from(haptics) / 50.0;
+        for news in self.switcher.news() {
+            match news {
+                Happened::Moved(direction) => {
+                    self.taps.clear(); // a fast row does not fall behind
+                    self.taps
+                        .extend(sweep(direction).map(|(side, s, wait)| (now + wait, side, s * strength)));
+                }
+                Happened::End(direction) => {
+                    let (side, s, wait) = bump(direction);
+                    self.taps.push((now + wait, side, s * strength));
+                }
+                Happened::Closed => {}
+            }
+        }
+        self.taps.retain(|&(at, side, strength)| {
+            if at <= now {
+                taps.tap(side, strength, now);
+            }
+            at > now
+        });
     }
 }
 
@@ -432,8 +529,10 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
         settings,
         next_game_check: Instant::now(),
         game: false,
+        switching: false,
         shown: None,
     };
+    let mut changer = Changer::new();
     #[cfg(feature = "simulate")]
     simulate();
 
@@ -523,7 +622,9 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
                     };
                     if b.down {
                         mirror.pad = Some(b.which);
-                        engine.press(b.which.0, name, now);
+                        if !changer.press(name) {
+                            engine.press(b.which.0, name, now);
+                        }
                     } else {
                         engine.release(b.which.0, name);
                     }
@@ -544,6 +645,9 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             }
         }
         engine.tick(now);
+        let haptics = pointer.settings.haptics;
+        changer.update(now, &mut engine, &pads, &mut vibrator.taps, haptics);
+        pointer.switching = changer.switcher.is_open() || changer.chord.is_held();
         pointer.update(now, &mut engine, &pads, &mut vibrator.taps, show);
         vibrator.update(now, engine.config(), engine.output.paused, &pads);
         mirror.update(now, &pads, &mut engine, vibrator.shown);
@@ -648,6 +752,36 @@ fn simulate() {
             trigger(i16::MIN);
             sample("scrolled down");
         }
+        log!("simulate: window switcher");
+        let both = |ms| {
+            trigger(i16::MAX);
+            wait(30);
+            axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, i16::MAX);
+            wait(ms);
+            trigger(i16::MIN);
+            axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, i16::MIN);
+        };
+        let push = |value, ms| {
+            axis(SDL_GAMEPAD_AXIS_LEFTX, value);
+            wait(ms);
+            axis(SDL_GAMEPAD_AXIS_LEFTX, 0);
+        };
+        wait(300);
+        both(200);
+        wait(2500);
+        push(i16::MAX, 100);
+        wait(2500);
+        push(i16::MAX, 1000);
+        wait(2500);
+        push(i16::MIN, 100);
+        wait(2500);
+        tap(SDL_GAMEPAD_BUTTON_SOUTH, 60);
+        wait(5000);
+        log!("simulate: open and cancel");
+        both(200);
+        wait(2500);
+        tap(SDL_GAMEPAD_BUTTON_EAST, 60);
+        wait(5000);
         log!("simulate: finished");
     });
 }

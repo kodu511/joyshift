@@ -27,6 +27,18 @@ While you hold View, the window goes dark and shows what each button does. Closi
 
 The remote ignores the controller while a full-screen program is in front, unless it is a known browser or video player.
 
+## Switch windows
+
+Press **both triggers** at once. The window in front shrinks into a row of all your open windows.
+
+| Control | Action |
+|---|---|
+| Either stick left or right | Move through the row. Hold it to keep going, and push further to go faster |
+| A / Cross, or both triggers again | Go to the window in the middle |
+| B / Circle, or a mouse click | Go back |
+
+Each move taps from one side of the controller to the other, the way the row moves. The end of the row gives one firmer tap. The haptics slider under **Mouse mode** sets how strong the taps are, also while mouse mode is off. The switcher closes by itself after 20 seconds without a move, and stays off during games, like the rest of the remote. A minimized window shows its icon instead of a picture.
+
 ## Use it as a mouse
 
 Hold **View** and click the right stick to turn mouse mode on or off. **Mouse mode** in the window and the icon near the clock have a switch for it too.
@@ -65,9 +77,11 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 
 - `src/engine.rs` decides what a press means. It has no Windows code, and its tests run anywhere.
 - `src/mouse.rs` turns stick positions into pointer movement and scrolling. It has no Windows code either.
-- `src/taps.rs` plays the short taps that mouse mode uses. It is free of Windows code too.
+- `src/switcher.rs` decides when the window switcher opens, and how the row moves. It has no Windows code either.
+- `src/taps.rs` plays the short taps that mouse mode and the window switcher use. It is free of Windows code too.
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
+- `src/win/switcher/` finds the windows, takes their pictures and draws the row with Direct3D 11. `card.hlsl` has the blur: each window is drawn at up to 16 moments of its movement, like a camera with an open shutter.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.
 - `ui/src/` is the page inside the window, with Three.js for the 3D controller. `looks.js` lists the controllers to choose from; a new shape also needs its files in `src/win/window.rs`. `body.js` sculpts the Xbox shape from formulas, and `sculpt.mjs` turns them into triangles during the build. `ui/dist/` is the built page, which goes into the program.
 - `ui/models/dualsense/` has the DualSense model, and the script that cut it into moving parts.
@@ -77,7 +91,7 @@ After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui
 
 `cargo test` runs the tests. `cargo build --release` builds the program. On Windows that needs Rust, CMake and the Visual Studio C++ build tools, because SDL3 is built from source. The released file was built on Linux with `--target x86_64-pc-windows-gnu`. Building on Windows itself has not been tried yet.
 
-`cargo run --features simulate` plugs in a simulated controller that plays fixed presses and logs its motors. It listens to the recording device instead of the speakers, because Wine cannot listen to speakers. `joyshift-log.txt`, next to the program, records what each press did.
+`cargo run --features simulate` plugs in a simulated controller that plays fixed presses and logs its motors. It listens to the recording device instead of the speakers, because Wine cannot listen to speakers. With `JOYSHIFT_FRAMES` set to a folder, it saves every frame of the window switcher there. `cargo run --features simulate -- switcher` only opens the switcher, moves through it and goes back. `joyshift-log.txt`, next to the program, records what each press did.
 
 ## Credits
 
