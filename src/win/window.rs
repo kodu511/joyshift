@@ -46,6 +46,10 @@ pub enum Show {
     Action {
         action: String,
     },
+    /// Whether mouse mode is on.
+    Mouse {
+        on: bool,
+    },
     Config {
         config: ShownConfig,
         paused: bool,
@@ -81,6 +85,9 @@ impl From<&Config> for ShownConfig {
 pub enum Ask {
     Ready,
     Pause {
+        on: bool,
+    },
+    Mouse {
         on: bool,
     },
     Vibration {

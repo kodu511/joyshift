@@ -21,10 +21,24 @@ Hold one controller button and use the others to control the PC. Written in Rust
 | X / Square | Open File Explorer |
 | Y / Triangle | Open YouTube |
 | Menu / Options | Show the desktop |
+| Right stick click (R3) | Mouse mode on or off |
 
 While you hold View, the window goes dark and shows what each button does. Closing the window keeps JoyShift running. Click the icon near the clock to open it again, or right-click it to pause or quit.
 
 The remote ignores the controller while a full-screen program is in front, unless it is a known browser or video player.
+
+## Use it as a mouse
+
+Hold **View** and click the right stick to turn mouse mode on or off. The window and the icon near the clock have a switch for it too.
+
+| Control | Mouse |
+|---|---|
+| Either stick | Move the pointer. Push further to go faster |
+| LB / L1 | Left button. Hold it to drag |
+| RB / R1 | Right button |
+| Hold LT or RT, and move a stick | Scroll that way. Push further to scroll faster |
+
+Holding View still gives the actions above. Mouse mode waits while a game is in front or JoyShift is paused, and is off each time JoyShift starts. It cannot click in programs that run as administrator.
 
 ## Feel the music
 
@@ -44,6 +58,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 ## Code
 
 - `src/engine.rs` decides what a press means. It has no Windows code, and its tests run anywhere.
+- `src/mouse.rs` turns stick positions into pointer movement and scrolling. It has no Windows code either.
 - `src/rumble.rs` turns sound into vibration strength. It has no Windows code either, and is tested with made-up drums and speech.
 - `src/config.rs` reads `config.json`.
 - `src/win/` has the window, tray icon, controller reading (SDL3), key presses, brightness, game detection and listening to the speakers.

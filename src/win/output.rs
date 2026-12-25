@@ -8,8 +8,10 @@ use std::{
 
 use windows_sys::Win32::UI::{
     Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VK_DELETE,
-        VK_DOWN, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_PRIOR, VK_SHIFT,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_DELETE, VK_DOWN,
+        VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_PRIOR, VK_SHIFT,
         VK_SNAPSHOT, VK_TAB, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
     },
     Shell::ShellExecuteW,
@@ -20,6 +22,7 @@ use super::{games, log::log, wide};
 use crate::{
     config::{Action, Config},
     engine::Output,
+    mouse::{Motion, MouseButton},
 };
 
 const BRIGHTNESS_STEP: i32 = 10;
@@ -69,8 +72,8 @@ impl Output for Windows {
             Action::BrightnessUp => self.change_brightness(BRIGHTNESS_STEP),
             Action::BrightnessDown => self.change_brightness(-BRIGHTNESS_STEP),
             Action::Open(target) => open(target, None),
-            // The engine sends these to switch_window, or drops them.
-            Action::NextWindow | Action::PreviousWindow | Action::None => {}
+            // The engine does these itself, sends them to switch_window, or drops them.
+            Action::MouseMode | Action::NextWindow | Action::PreviousWindow | Action::None => {}
         }
     }
 
@@ -92,6 +95,17 @@ impl Output for Windows {
             send(&[key(VK_MENU, true)]);
             self.alt_down = false;
         }
+    }
+
+    fn mouse_button(&mut self, button: MouseButton, down: bool) {
+        log!("mouse: {button:?} {}", if down { "down" } else { "up" });
+        let flags = match (button, down) {
+            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
+            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
+        };
+        send(&[mouse(flags, [0; 2], 0)]);
     }
 
     fn blocked(&mut self, config: &Config) -> bool {
@@ -127,10 +141,50 @@ fn key(code: u16, up: bool) -> INPUT {
     }
 }
 
-fn send(keys: &[INPUT]) {
-    let accepted = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) };
-    if accepted as usize != keys.len() {
-        log!("Windows accepted {accepted} of {} key events", keys.len());
+fn mouse(flags: MOUSE_EVENT_FLAGS, [dx, dy]: [i32; 2], wheel: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: wheel as _,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Moves the pointer and turns the wheel.
+pub fn move_mouse(Motion { pointer, wheel }: Motion) {
+    let mut inputs = vec![];
+    if pointer != [0; 2] {
+        inputs.push(mouse(MOUSEEVENTF_MOVE, pointer, 0));
+    }
+    for (flags, amount) in [(MOUSEEVENTF_HWHEEL, wheel[0]), (MOUSEEVENTF_WHEEL, wheel[1])] {
+        if amount != 0 {
+            inputs.push(mouse(flags, [0; 2], amount));
+        }
+    }
+    if !inputs.is_empty() {
+        send(&inputs);
+    }
+}
+
+/// Where the pointer is.
+#[cfg(feature = "simulate")]
+pub fn pointer() -> [i32; 2] {
+    let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at) };
+    [at.x, at.y]
+}
+
+fn send(inputs: &[INPUT]) {
+    let accepted = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
+    if accepted as usize != inputs.len() {
+        log!("Windows accepted {accepted} of {} key or mouse events", inputs.len());
     }
 }
 

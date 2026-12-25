@@ -146,6 +146,7 @@ struct Tray {
     _icon: TrayIcon,
     open: MenuItem,
     vibrate: CheckMenuItem,
+    mouse: CheckMenuItem,
     pause: CheckMenuItem,
     edit: MenuItem,
     reload: MenuItem,
@@ -157,6 +158,7 @@ impl Tray {
         let item = |text| MenuItem::new(text, true, None);
         let open = item("Open JoyShift");
         let vibrate = CheckMenuItem::new("Vibrate with sound", true, config.vibration.on, None);
+        let mouse = CheckMenuItem::new("Mouse mode", true, false, None);
         let pause = CheckMenuItem::new("Pause", true, false, None);
         let edit = item("Open settings file");
         let reload = item("Reload settings file");
@@ -165,6 +167,7 @@ impl Tray {
         let menu = Menu::with_items(&[
             &open,
             &line(),
+            &mouse,
             &vibrate,
             &pause,
             &line(),
@@ -201,6 +204,7 @@ impl Tray {
             _icon: icon,
             open,
             vibrate,
+            mouse,
             pause,
             edit,
             reload,
@@ -261,6 +265,10 @@ impl App {
     }
 
     fn show(&self, message: &Show) {
+        // The controller can switch this too.
+        if let Show::Mouse { on } = message {
+            self.tray.mouse.set_checked(*on);
+        }
         if let Some(view) = &self.view {
             view.show(message);
         }
@@ -286,6 +294,8 @@ impl App {
                 true,
             );
             self.show_settings();
+        } else if id == self.tray.mouse.id() {
+            self.tell(Command::Mouse(self.tray.mouse.is_checked()));
         } else if id == self.tray.pause.id() {
             self.pause(self.tray.pause.is_checked());
             self.show_settings();
@@ -310,6 +320,7 @@ impl App {
                 self.pause(on);
                 self.tray.pause.set_checked(on);
             }
+            Ok(Ask::Mouse { on }) => self.tell(Command::Mouse(on)),
             Ok(Ask::Vibration { on, strength, save }) => {
                 self.vibrate(
                     Vibration {

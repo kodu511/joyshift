@@ -22,6 +22,8 @@ pub enum Action {
     NextWindow,
     PreviousWindow,
     ShowDesktop,
+    /// Turns mouse mode on or off.
+    MouseMode,
     /// A program, file or web address.
     Open(String),
     /// Windows key codes, pressed together.
@@ -41,6 +43,7 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("next_window", Action::NextWindow),
     ("previous_window", Action::PreviousWindow),
     ("show_desktop", Action::ShowDesktop),
+    ("mouse_mode", Action::MouseMode),
 ];
 
 /// Vibration that follows the sound.
@@ -145,6 +148,9 @@ pub struct Config {
     pub looks: Looks,
 }
 
+/// The button for mouse mode, unless the file says otherwise.
+const MOUSE_MODE_BUTTON: &str = "rs";
+
 fn default_file() -> File {
     let buttons = [
         ("a", "play_pause"),
@@ -160,6 +166,7 @@ fn default_file() -> File {
         ("left", "brightness_down"),
         ("right", "brightness_up"),
         ("menu", "show_desktop"),
+        (MOUSE_MODE_BUTTON, "mouse_mode"),
     ];
     let video_apps = [
         "chrome.exe",
@@ -204,6 +211,10 @@ impl TryFrom<File> for Config {
             buttons.insert(button(name)?, action);
         }
         file.looks.check()?;
+        // Files made before mouse mode was added do not mention it. A button that the file does mention is left alone.
+        if !buttons.values().any(|a| *a == Action::MouseMode) {
+            buttons.entry(MOUSE_MODE_BUTTON).or_insert(Action::MouseMode);
+        }
         Ok(Config {
             activate: button(&file.activate)?,
             buttons,
@@ -416,7 +427,11 @@ mod tests {
         assert_eq!(config.vibration, vibration);
         assert_eq!(
             config.buttons,
-            BTreeMap::from([("a", Action::Mute), ("b", Action::Keys(vec![0x11, 0x74]))])
+            BTreeMap::from([
+                ("a", Action::Mute),
+                ("b", Action::Keys(vec![0x11, 0x74])),
+                ("rs", Action::MouseMode)
+            ])
         );
 
         let before = fs::read_to_string(&path).unwrap();
@@ -466,6 +481,18 @@ mod tests {
         for look in LOOKS {
             assert!(window.contains(&format!("('{look}', ")), "{look}");
         }
+    }
+
+    #[test]
+    fn older_files_get_mouse_mode_only_where_nothing_is_set() {
+        let buttons = |text: &str| Config::try_from(parse(&with_buttons(text)).unwrap()).unwrap().buttons;
+        assert_eq!(buttons("{}"), BTreeMap::from([("rs", Action::MouseMode)]));
+        for own in ["none", "mute"] {
+            let kept = buttons(&format!(r#"{{"rs":"{own}"}}"#));
+            assert_eq!(kept, BTreeMap::from([("rs", parse_action(own).unwrap())]));
+        }
+        let moved = buttons(r#"{"ls":"mouse_mode"}"#);
+        assert_eq!(moved, BTreeMap::from([("ls", Action::MouseMode)]));
     }
 
     #[test]

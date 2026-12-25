@@ -4,6 +4,7 @@
 
 mod config;
 mod engine;
+mod mouse;
 mod rumble;
 #[cfg(windows)]
 mod win;

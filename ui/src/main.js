@@ -20,6 +20,7 @@ const ACTIONS = {
   volume_up: 'Volume up', volume_down: 'Volume down', mute: 'Mute',
   brightness_up: 'Brightness up', brightness_down: 'Brightness down',
   next_window: 'Next window', previous_window: 'Previous window', show_desktop: 'Show desktop',
+  mouse_mode: 'Mouse mode',
 };
 const NAMES = {
   a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT', view: 'View', menu: 'Menu', home: 'Home',
@@ -30,7 +31,7 @@ const NINTENDO = { a: 'B', b: 'A', x: 'Y', y: 'X', lb: 'L', rb: 'R', lt: 'ZL', r
 const LEFT = ['lt', 'lb', 'view', 'ls', 'up', 'left', 'right', 'down'];
 const RIGHT = ['rt', 'rb', 'y', 'b', 'x', 'a', 'menu', 'rs'];
 
-const app = { config: null, kind: 'other', connected: false, name: '', shifted: false, editing: false, editingButton: null, actionUntil: 0, paused: false };
+const app = { config: null, kind: 'other', connected: false, name: '', shifted: false, editing: false, editingButton: null, actionUntil: 0, paused: false, mouse: false };
 
 const buttonName = b => ({ playstation: PLAYSTATION, nintendo: NINTENDO }[app.kind]?.[b] ?? NAMES[b]);
 function describe(action) {
@@ -247,13 +248,14 @@ function writeStatus() {
 }
 function writeReadout(action) {
   const el = $('readout');
-  if (action) { el.className = 'action'; el.textContent = describe(action); app.actionUntil = performance.now() + 1500; return; }
+  if (action) { el.className = 'action'; el.textContent = action === 'mouse_mode' ? `Mouse mode ${app.mouse ? 'on' : 'off'}` : describe(action); app.actionUntil = performance.now() + 1500; return; }
   app.actionUntil = 0; el.className = '';
   const hold = buttonName(app.config?.activate ?? 'view');
   el.textContent = app.editing ? 'Choose a label to change what that button does.'
     : !app.connected ? 'Connect a controller by cable or Bluetooth.'
     : app.paused ? 'Paused. The controller does nothing on this PC.'
     : app.shifted ? 'Press a button.'
+    : app.mouse ? `Sticks move, ${buttonName('lb')} and ${buttonName('rb')} click. Hold a trigger to scroll.`
     : `Hold ${hold} to control your PC.`;
 }
 function refresh() {
@@ -283,6 +285,7 @@ $('vibrate').addEventListener('change', () => changeVibration(true));
 $('strength').addEventListener('input', () => changeVibration(false));
 $('strength').addEventListener('change', () => changeVibration(true));
 $('pause').addEventListener('click', () => { app.paused = !app.paused; send({ type: 'pause', on: app.paused }); refresh(); });
+$('mouse').addEventListener('change', () => send({ type: 'mouse', on: $('mouse').checked })); // Rust answers with "mouse"
 $('edit').addEventListener('click', () => { app.editing = !app.editing; closeEditor(); app.actionUntil = 0; writeLabels(); refresh(); });
 
 // ---- Look and wave color ---------------------------------------------------
@@ -410,6 +413,7 @@ const receive = {
     pad.axes(m.axes);
   },
   shift(m) { app.shifted = m.on; app.actionUntil = 0; writeLabels(); refresh(); },
+  mouse(m) { app.mouse = $('mouse').checked = m.on; refresh(); },
   action(m) { writeReadout(m.action); },
   motors(m) {
     // The motors rise steeply at the start of a beat, then fade.

@@ -11,15 +11,24 @@ use std::{
 
 use sdl3_sys::everything::*;
 
-use super::{audio::Listener, brightness, games, log::log, output::Windows, window::Show};
+use super::{
+    audio::Listener,
+    brightness, games,
+    log::log,
+    output::{self, Windows},
+    window::Show,
+};
 use crate::{
     config::{Config, Vibration},
     engine::Engine,
+    mouse::Mouse,
     rumble::Motors,
 };
 
 pub enum Command {
     Pause(bool),
+    /// Turns mouse mode on or off.
+    Mouse(bool),
     Config(Config),
     Vibration(Vibration),
     /// Send the window everything, now and as it changes.
@@ -147,6 +156,59 @@ impl Vibrator {
                 SDL_RumbleGamepad(pad.handle.as_ptr(), power[0], power[1], VIBRATE_FOR_MS);
             }
         }
+    }
+}
+
+/// Moves the pointer and scrolls while mouse mode is on.
+struct Pointer {
+    mouse: Mouse,
+    next_game_check: Instant,
+    game: bool,
+    /// What the tray and the window were told last.
+    shown: Option<bool>,
+}
+
+impl Pointer {
+    fn update(
+        &mut self,
+        now: Instant,
+        engine: &mut Engine<Windows>,
+        pads: &HashMap<SDL_JoystickID, Pad>,
+        show: &dyn Fn(Show),
+    ) {
+        let on = engine.mouse_mode();
+        if self.shown != Some(on) {
+            log!("mouse mode: {on}");
+            self.shown = Some(on);
+            show(Show::Mouse { on });
+        }
+        if !on {
+            return;
+        }
+        if now >= self.next_game_check {
+            self.next_game_check = now + GAME_CHECK_EVERY;
+            // A game reads the sticks itself.
+            self.game = games::in_front(engine.config()).is_some();
+        }
+        engine.set_mouse_waits(engine.output.paused || self.game);
+        if !engine.mouse_works() {
+            self.mouse = Mouse::default();
+            return;
+        }
+        let stick = |pad: &Pad, x, y| {
+            [x, y].map(|axis| f32::from(unsafe { SDL_GetGamepadAxis(pad.handle.as_ptr(), axis) }) / 32767.0)
+        };
+        let sticks: Vec<_> = pads
+            .values()
+            .flat_map(|pad| {
+                [
+                    stick(pad, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY),
+                    stick(pad, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY),
+                ]
+            })
+            .collect();
+        let trigger = pads.values().any(|pad| pad.pulled.contains(&true));
+        output::move_mouse(self.mouse.update(now, &sticks, trigger));
     }
 }
 
@@ -353,6 +415,12 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
         pad: None,
         sent: Default::default(),
     };
+    let mut pointer = Pointer {
+        mouse: Mouse::default(),
+        next_game_check: Instant::now(),
+        game: false,
+        shown: None,
+    };
     #[cfg(feature = "simulate")]
     simulate();
 
@@ -363,6 +431,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
                 engine.cancel();
                 engine.output.paused = paused;
             }
+            Ok(Command::Mouse(on)) => engine.set_mouse_mode(on),
             Ok(Command::Config(config)) => {
                 log!("buttons reloaded");
                 vibrator.set(config.vibration);
@@ -374,6 +443,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             }
             Ok(Command::WindowOpened) => {
                 mirror.open = true;
+                pointer.shown = None;
                 mirror.sent = Default::default();
                 pads.values().for_each(|p| p.sense_motion(true));
             }
@@ -459,6 +529,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             }
         }
         engine.tick(now);
+        pointer.update(now, &mut engine, &pads, show);
         vibrator.update(now, engine.config(), engine.output.paused, &pads);
         mirror.update(now, &pads, &mut engine, vibrator.shown);
         thread::sleep(POLL);
@@ -509,10 +580,12 @@ fn simulate() {
             set(button, false);
             wait(60);
         };
-        let trigger = |value| unsafe {
-            SDL_SetJoystickVirtualAxis(stick as *mut SDL_Joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER.0, value);
+        let axis = |axis: SDL_GamepadAxis, value| unsafe {
+            SDL_SetJoystickVirtualAxis(stick as *mut SDL_Joystick, axis.0, value);
         };
+        let trigger = |value| axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, value);
         trigger(i16::MIN);
+        axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, i16::MIN);
         wait(1000);
         log!("simulate: A alone, expect no action");
         tap(SDL_GAMEPAD_BUTTON_SOUTH, 60);
@@ -528,6 +601,38 @@ fn simulate() {
         trigger(i16::MIN);
         wait(60);
         set(SDL_GAMEPAD_BUTTON_BACK, false);
+        wait(300);
+        log!("simulate: mouse mode on");
+        set(SDL_GAMEPAD_BUTTON_BACK, true);
+        wait(60);
+        tap(SDL_GAMEPAD_BUTTON_RIGHT_STICK, 60);
+        set(SDL_GAMEPAD_BUTTON_BACK, false);
+        wait(600);
+        let sample = |what| {
+            wait(100);
+            log!("simulate: {what}, pointer at {:?}", output::pointer());
+        };
+        sample("before");
+        axis(SDL_GAMEPAD_AXIS_LEFTX, i16::MAX);
+        wait(200);
+        axis(SDL_GAMEPAD_AXIS_LEFTX, 0);
+        sample("left stick went right");
+        axis(SDL_GAMEPAD_AXIS_RIGHTY, 20000);
+        wait(400);
+        axis(SDL_GAMEPAD_AXIS_RIGHTY, 0);
+        sample("right stick went down");
+        tap(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 60);
+        tap(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 60);
+        for value in [20000, i16::MAX] {
+            trigger(i16::MAX);
+            wait(50);
+            axis(SDL_GAMEPAD_AXIS_LEFTY, value);
+            wait(500);
+            axis(SDL_GAMEPAD_AXIS_LEFTY, 0);
+            wait(50);
+            trigger(i16::MIN);
+            sample("scrolled down");
+        }
         log!("simulate: finished");
     });
 }
