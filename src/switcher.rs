@@ -38,6 +38,11 @@ impl Chord {
         false
     }
 
+    /// True from a press of both triggers until one is let go.
+    pub fn is_down(&self) -> bool {
+        self.used && self.held.iter().all(Option::is_some)
+    }
+
     /// True from a press of both triggers until both are let go.
     pub fn is_held(&self) -> bool {
         self.used
@@ -337,6 +342,22 @@ mod tests {
     fn turbo_does_not_press_again() {
         assert_eq!(chord(3000, |t| [true, t % 100 < 50]), 1);
         assert_eq!(chord(3000, |t| [t % 90 < 45, t % 100 < 50]), 1);
+    }
+
+    #[test]
+    fn it_is_down_until_a_trigger_is_let_go() {
+        // The right trigger repeats by itself until it is let go for real.
+        let (mut chord, start) = (Chord::default(), Instant::now());
+        let mut down = vec![];
+        for t in (0..2000).step_by(8) {
+            chord.update(start + MS * t, [t < 1500, t < 1000 && t % 100 < 50]);
+            down.push((t, chord.is_down()));
+        }
+        assert!(
+            down.iter().all(|&(t, d)| d == (t < 1080) || (1000..1130).contains(&t)),
+            "{down:?}"
+        );
+        assert!(!chord.is_held());
     }
 
     fn steps(ms: u32, stick: impl Fn(u32) -> f32) -> Vec<i32> {

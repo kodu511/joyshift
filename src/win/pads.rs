@@ -227,11 +227,13 @@ impl Pointer {
     }
 }
 
-/// Opens the window switcher when both triggers are pressed, and moves it with a stick.
+/// Shows the window switcher while both triggers are held, and moves it with a stick.
 struct Changer {
     switcher: Switcher,
     chord: Chord,
     stepper: Stepper,
+    /// Both triggers went down again while the switcher was still closing.
+    again: bool,
     /// Taps still to come: when, which side, and how strong.
     taps: Vec<(Instant, usize, f32)>,
 }
@@ -242,6 +244,7 @@ impl Changer {
             switcher: Switcher::start(),
             chord: Chord::default(),
             stepper: Stepper::new(Instant::now(), 0.0),
+            again: false,
             taps: vec![],
         }
     }
@@ -278,16 +281,18 @@ impl Changer {
             .max_by_key(|p| p.iter().filter(|p| **p).count());
         let both = self.chord.update(now, pulled.unwrap_or_default());
         if self.switcher.is_open() {
-            if both {
-                self.switcher.pick();
-            } else if engine.output.paused || pads.is_empty() {
-                self.switcher.cancel();
-            }
             let step = self.stepper.update(now, stick);
             if step != 0 {
                 self.switcher.step(step);
             }
-        } else if both && !engine.is_active() {
+            // The switcher ignores all of these while it is closing.
+            if engine.output.paused || pads.is_empty() {
+                self.switcher.cancel();
+            } else if !self.chord.is_down() {
+                self.switcher.pick();
+            }
+            self.again = self.chord.is_down() && (self.again || both);
+        } else if (both || std::mem::take(&mut self.again)) && !engine.is_active() {
             // While the activate button is held, the triggers have their own actions.
             let config = engine.config().clone();
             if !engine.output.blocked(&config) {
@@ -753,13 +758,10 @@ fn simulate() {
             sample("scrolled down");
         }
         log!("simulate: window switcher");
-        let both = |ms| {
-            trigger(i16::MAX);
+        let both = |value| {
+            trigger(value);
             wait(30);
-            axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, i16::MAX);
-            wait(ms);
-            trigger(i16::MIN);
-            axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, i16::MIN);
+            axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, value);
         };
         let push = |value, ms| {
             axis(SDL_GAMEPAD_AXIS_LEFTX, value);
@@ -767,21 +769,30 @@ fn simulate() {
             axis(SDL_GAMEPAD_AXIS_LEFTX, 0);
         };
         wait(300);
-        both(200);
-        wait(2500);
+        both(i16::MAX);
+        wait(1500);
         push(i16::MAX, 100);
-        wait(2500);
+        wait(700);
         push(i16::MAX, 1000);
-        wait(2500);
-        push(i16::MIN, 100);
-        wait(2500);
-        tap(SDL_GAMEPAD_BUTTON_SOUTH, 60);
-        wait(5000);
-        log!("simulate: open and cancel");
-        both(200);
+        wait(700);
+        log!("simulate: the right trigger repeats");
+        for _ in 0..10 {
+            trigger(i16::MIN);
+            wait(50);
+            trigger(i16::MAX);
+            wait(50);
+        }
+        log!("simulate: letting go in the middle of a move to the left");
+        push(i16::MIN, 60);
+        both(i16::MIN);
+        wait(300);
+        log!("simulate: holding again right away, then B");
+        both(i16::MAX);
         wait(2500);
         tap(SDL_GAMEPAD_BUTTON_EAST, 60);
-        wait(5000);
+        wait(1500);
+        both(i16::MIN);
+        wait(1000);
         log!("simulate: finished");
     });
 }

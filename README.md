@@ -29,12 +29,12 @@ The remote ignores the controller while a full-screen program is in front, unles
 
 ## Switch windows
 
-Press **both triggers** at once. The window in front shrinks into a row of all your open windows.
+Hold **both triggers**. The window in front shrinks into a row of all your open windows.
 
 | Control | Action |
 |---|---|
 | Either stick left or right | Move through the row. Hold it to keep going, and push further to go faster |
-| A / Cross, or both triggers again | Go to the window in the middle |
+| Let go of the triggers, or press A / Cross | Go to the chosen window, even while the row still moves |
 | B / Circle, or a mouse click | Go back |
 
 Each move taps from one side of the controller to the other, the way the row moves. The end of the row gives one firmer tap. The haptics slider under **Mouse mode** sets how strong the taps are, also while mouse mode is off. The switcher closes by itself after 20 seconds without a move, and stays off during games, like the rest of the remote. A minimized window shows its icon instead of a picture.
