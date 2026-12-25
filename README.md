@@ -33,10 +33,12 @@ Hold **View** and click the right stick to turn mouse mode on or off. The window
 
 | Control | Mouse |
 |---|---|
-| Either stick | Move the pointer. Push further to go faster |
+| Either stick | Move the pointer. It is slow for small pushes and speeds up the further you push |
 | LB / L1 | Left button. Hold it to drag |
 | RB / R1 | Right button |
 | Hold LT or RT, and move a stick | Scroll that way. Push further to scroll faster |
+
+The slider next to **Mouse mode** in the window sets how fast the pointer goes. It changes far pushes more than small ones, so aiming stays easy.
 
 Holding View still gives the actions above. Mouse mode waits while a game is in front or JoyShift is paused, and is off each time JoyShift starts. It cannot click in programs that run as administrator.
 

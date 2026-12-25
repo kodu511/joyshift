@@ -31,6 +31,8 @@ pub enum Command {
     Mouse(bool),
     Config(Config),
     Vibration(Vibration),
+    /// The pointer speed in mouse mode, in percent.
+    Sensitivity(u8),
     /// Send the window everything, now and as it changes.
     WindowOpened,
     WindowClosed,
@@ -162,6 +164,7 @@ impl Vibrator {
 /// Moves the pointer and scrolls while mouse mode is on.
 struct Pointer {
     mouse: Mouse,
+    sensitivity: u8,
     next_game_check: Instant,
     game: bool,
     /// What the tray and the window were told last.
@@ -208,7 +211,7 @@ impl Pointer {
             })
             .collect();
         let trigger = pads.values().any(|pad| pad.pulled.contains(&true));
-        output::move_mouse(self.mouse.update(now, &sticks, trigger));
+        output::move_mouse(self.mouse.update(now, &sticks, trigger, self.sensitivity));
     }
 }
 
@@ -406,6 +409,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
     let (steps, inbox) = sync_channel(8);
     thread::spawn(move || brightness::worker(inbox));
     let mut vibrator = Vibrator::new(config.vibration);
+    let sensitivity = config.mouse_sensitivity;
     let mut engine = Engine::new(config, Windows::new(steps));
     let mut pads: HashMap<SDL_JoystickID, Pad> = HashMap::new();
     let mut mirror = Mirror {
@@ -417,6 +421,7 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
     };
     let mut pointer = Pointer {
         mouse: Mouse::default(),
+        sensitivity,
         next_game_check: Instant::now(),
         game: false,
         shown: None,
@@ -435,12 +440,14 @@ pub fn read(config: Config, commands: Receiver<Command>, show: &dyn Fn(Show)) ->
             Ok(Command::Config(config)) => {
                 log!("buttons reloaded");
                 vibrator.set(config.vibration);
+                pointer.sensitivity = config.mouse_sensitivity;
                 engine.set_config(config);
             }
             Ok(Command::Vibration(settings)) => {
                 log!("vibration: {settings:?}");
                 vibrator.set(settings);
             }
+            Ok(Command::Sensitivity(percent)) => pointer.sensitivity = percent,
             Ok(Command::WindowOpened) => {
                 mirror.open = true;
                 pointer.shown = None;

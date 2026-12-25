@@ -212,7 +212,7 @@ const elbowOf = side => side === 'left' ? 232 : innerWidth - 232;
 function placeLabels() {
   for (const names of [LEFT, RIGHT]) {
     const shown = names.filter(n => !labels[n].el.hidden), ends = Object.fromEntries(shown.map(n => [n, onScreen(n, front)]));
-    const top = names === RIGHT ? 150 : 118, bottom = innerHeight - 128, gap = Math.min(66, (bottom - top) / Math.max(1, shown.length - 1));
+    const top = names === RIGHT ? 158 : 118, bottom = innerHeight - 150, gap = Math.min(66, (bottom - top) / Math.max(1, shown.length - 1));
     const start = (top + bottom) / 2 - gap * (shown.length - 1) / 2, y = i => start + gap * i;
     const length = (n, i) => Math.hypot(ends[n][0] - elbowOf(labels[n].side), ends[n][1] - y(i));
     // Swap pairs while that makes the lines shorter. The shortest set never crosses.
@@ -276,6 +276,19 @@ function writeVibration() {
   $('strength').style.setProperty('--fill', (strength - 5) / 95 * 100 + '%');
   $('percent').textContent = strength + '%';
 }
+function writeSpeed() {
+  const percent = app.config.mouse_sensitivity;
+  $('speed').value = percent;
+  $('speed').style.setProperty('--fill', percent + '%');
+  $('speed-percent').textContent = percent + '%';
+}
+function changeSpeed(save) {
+  app.config.mouse_sensitivity = Number($('speed').value);
+  writeSpeed();
+  send({ type: 'sensitivity', percent: app.config.mouse_sensitivity, save });
+}
+$('speed').addEventListener('input', () => changeSpeed(false));
+$('speed').addEventListener('change', () => changeSpeed(true));
 function changeVibration(save) {
   app.config.vibration = { on: $('vibrate').checked, strength: Number($('strength').value) };
   writeVibration();
@@ -397,7 +410,7 @@ $('editor').addEventListener('submit', e => {
 const ORDER = ['a', 'b', 'x', 'y', 'lb', 'rb', 'up', 'down', 'left', 'right', 'view', 'menu', 'home', 'ls', 'rs'];
 let rise = 0, lastBeat = -1, lastTick = -1;
 const receive = {
-  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
+  config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeSpeed(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
   rejected(m) { $('editor-error').textContent = m.error; },
   pad(m) {
     Object.assign(app, { connected: m.connected, name: m.name, kind: m.kind });

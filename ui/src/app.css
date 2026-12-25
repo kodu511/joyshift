@@ -87,7 +87,7 @@ h1 { font-size: 21px; font-weight: 750; font-stretch: 125%; letter-spacing: -0.0
 .editing #labels button:not(:disabled) span { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px; }
 .editing #labels button:hover span { text-decoration-color: var(--ink); }
 
-footer { position: absolute; left: 32px; right: 32px; bottom: 26px; display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; pointer-events: none; }
+footer { position: absolute; left: 32px; right: 32px; bottom: 26px; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
 #readout { font-size: 17px; color: var(--soft); max-width: 24em; transition: color var(--move); }
 #readout.action { font-size: 46px; line-height: 1; font-weight: 720; font-stretch: 125%; letter-spacing: -0.025em; color: var(--ink); white-space: nowrap; }
 #controls { display: flex; align-items: center; gap: 10px; pointer-events: auto; flex: none; }
@@ -102,7 +102,8 @@ footer { position: absolute; left: 32px; right: 32px; bottom: 26px; display: fle
 #controls > button[aria-pressed='true'], #editor .strong { background: var(--ink); color: #1d1d1d; }
 #controls > button[aria-pressed='true']:hover, #editor .strong:hover { background: #fff; }
 
-#vibration { display: flex; align-items: center; gap: 16px; margin: 0 14px; }
+.setting { display: flex; align-items: center; gap: 16px; margin-right: 18px; }
+.setting + button { margin-left: auto; }
 .switch { display: flex; align-items: center; gap: 10px; font-weight: 550; cursor: pointer; }
 .switch input {
   appearance: none; width: 38px; height: 22px; border-radius: 11px; background: #ffffff38; position: relative; cursor: pointer;
@@ -138,5 +139,5 @@ input[type='range']::-webkit-slider-thumb { appearance: none; width: 16px; heigh
 :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (max-width: 1020px) { footer { flex-direction: column; align-items: flex-start; gap: 14px; } #readout.action { font-size: 32px; } .strength output { display: none; } input[type='range'] { width: 84px; } }
+@media (max-width: 1020px) { #readout.action { font-size: 32px; } .strength output { display: none; } input[type='range'] { width: 84px; } }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01s !important; } }

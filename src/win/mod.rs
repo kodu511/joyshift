@@ -321,6 +321,7 @@ impl App {
                 self.tray.pause.set_checked(on);
             }
             Ok(Ask::Mouse { on }) => self.tell(Command::Mouse(on)),
+            Ok(Ask::Sensitivity { percent, save }) => self.set_sensitivity(percent.min(100), save),
             Ok(Ask::Vibration { on, strength, save }) => {
                 self.vibrate(
                     Vibration {
@@ -356,6 +357,15 @@ impl App {
     fn pause(&mut self, on: bool) {
         self.paused = on;
         self.tell(Command::Pause(on));
+    }
+
+    fn set_sensitivity(&mut self, percent: u8, save: bool) {
+        self.config.mouse_sensitivity = percent;
+        self.tell(Command::Sensitivity(percent));
+        if save && let Err(e) = config::save_sensitivity(&self.path, percent) {
+            log!("{e}");
+            message(&format!("{e}\n\nThe pointer speed works until you quit."));
+        }
     }
 
     fn vibrate(&mut self, vibration: Vibration, save: bool) {

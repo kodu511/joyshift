@@ -119,6 +119,13 @@ impl Looks {
     }
 }
 
+/// How fast the pointer moves in mouse mode.
+const SENSITIVITY: u8 = 50;
+
+fn default_sensitivity() -> u8 {
+    SENSITIVITY
+}
+
 /// The file as written on disk.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +137,9 @@ struct File {
     /// Missing from files made before vibration was added.
     #[serde(default)]
     vibration: Vibration,
+    /// In percent. Missing from files made before mouse mode had it.
+    #[serde(default = "default_sensitivity")]
+    mouse_sensitivity: u8,
     /// Missing from files made before version 1.0.
     #[serde(default)]
     looks: Looks,
@@ -145,6 +155,8 @@ pub struct Config {
     /// These switch the remote off whenever they are in front.
     pub games: Vec<String>,
     pub vibration: Vibration,
+    /// How fast the pointer moves in mouse mode, in percent.
+    pub mouse_sensitivity: u8,
     pub looks: Looks,
 }
 
@@ -191,6 +203,7 @@ fn default_file() -> File {
         video_apps: video_apps.map(String::from).into(),
         games: vec![],
         vibration: Vibration::default(),
+        mouse_sensitivity: SENSITIVITY,
         looks: Looks::default(),
     }
 }
@@ -211,6 +224,9 @@ impl TryFrom<File> for Config {
             buttons.insert(button(name)?, action);
         }
         file.looks.check()?;
+        if file.mouse_sensitivity > 100 {
+            return Err("mouse_sensitivity must be a number from 0 to 100".into());
+        }
         // Files made before mouse mode was added do not mention it. A button that the file does mention is left alone.
         if !buttons.values().any(|a| *a == Action::MouseMode) {
             buttons.entry(MOUSE_MODE_BUTTON).or_insert(Action::MouseMode);
@@ -221,6 +237,7 @@ impl TryFrom<File> for Config {
             video_apps: file.video_apps,
             games: file.games,
             vibration: file.vibration,
+            mouse_sensitivity: file.mouse_sensitivity,
             looks: file.looks,
         })
     }
@@ -361,6 +378,10 @@ pub fn save_vibration(path: &Path, vibration: Vibration) -> Result<Config, Strin
     change(path, |file| file.vibration = vibration)
 }
 
+pub fn save_sensitivity(path: &Path, percent: u8) -> Result<Config, String> {
+    change(path, |file| file.mouse_sensitivity = percent)
+}
+
 pub fn save_looks(path: &Path, looks: Looks) -> Result<Config, String> {
     looks.check()?;
     change(path, |file| file.looks = looks)
@@ -425,6 +446,10 @@ mod tests {
         let config = save_button(&path, "b", "keys:ctrl+f5").unwrap();
         assert_eq!(load(&path), Ok(config.clone()));
         assert_eq!(config.vibration, vibration);
+        assert_eq!(config.mouse_sensitivity, 50, "older files get the middle");
+        assert_eq!(save_sensitivity(&path, 80).unwrap().mouse_sensitivity, 80);
+        assert!(save_sensitivity(&path, 101).is_err());
+        assert_eq!(load(&path).unwrap().mouse_sensitivity, 80);
         assert_eq!(
             config.buttons,
             BTreeMap::from([

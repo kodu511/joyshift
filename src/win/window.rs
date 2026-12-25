@@ -64,6 +64,7 @@ pub struct ShownConfig {
     activate: &'static str,
     buttons: std::collections::BTreeMap<&'static str, String>,
     vibration: Vibration,
+    mouse_sensitivity: u8,
     looks: Looks,
 }
 
@@ -74,6 +75,7 @@ impl From<&Config> for ShownConfig {
             activate: config.activate,
             buttons,
             vibration: config.vibration,
+            mouse_sensitivity: config.mouse_sensitivity,
             looks: config.looks.clone(),
         }
     }
@@ -89,6 +91,11 @@ pub enum Ask {
     },
     Mouse {
         on: bool,
+    },
+    Sensitivity {
+        percent: u8,
+        /// False while the slider is still being dragged.
+        save: bool,
     },
     Vibration {
         on: bool,
