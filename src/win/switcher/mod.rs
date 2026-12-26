@@ -254,7 +254,7 @@ struct Item {
 enum Found {
     Icon(Picture),
     Title(Picture),
-    Photo(Picture),
+    Photo(windows::Photo),
 }
 
 /// How long the camera's shutter stays open. Longer gives more blur.
@@ -369,6 +369,7 @@ fn show(
         None
     };
     let mut live_frames = 0;
+    let mut scratch = None;
 
     let mut row = Row::new(items.len());
     let start = Instant::now();
@@ -418,14 +419,24 @@ fn show(
             closing = Some(cancel(&mut row, in_front, now));
         }
         // One at a time, as a large picture takes a good part of a frame.
-        if let Ok((i, found)) = found.try_recv() {
+        let next = found.try_recv();
+        if matches!(next, Err(std::sync::mpsc::TryRecvError::Disconnected)) {
+            scratch = None;
+        }
+        if let Ok((i, found)) = next {
             let item = &mut items[i];
             match found {
                 Found::Icon(p) => item.icon = painter.upload(&p).ok(),
                 Found::Title(p) => item.title = painter.upload(&p).ok(),
                 Found::Photo(_) if i == 0 && live_frames > 0 => {}
                 Found::Photo(p) => {
-                    if let Ok(picture) = painter.upload(&p) {
+                    let photo = painter.photo(
+                        p.width,
+                        p.height,
+                        p.pixels(),
+                        if i == 0 { None } else { Some(&mut scratch) },
+                    );
+                    if let Ok(picture) = photo {
                         if item.picture.is_none() {
                             item.since = Some(now);
                         }

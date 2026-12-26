@@ -230,12 +230,51 @@ pub fn look() -> Desktop {
     }
 }
 
-/// Something to draw on, with its pixels in reach.
-struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    before: HGDIOBJ,
+/// A DIB section owns the pixels until the last upload is finished.
+struct Bitmap {
+    handle: HBITMAP,
     bits: *mut u8,
+    len: usize,
+}
+
+// The capture thread flushes GDI and deselects the bitmap before sending it.
+// The receiving thread owns the only reference and only reads the pixels.
+unsafe impl Send for Bitmap {}
+
+impl Bitmap {
+    fn pixels(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.bits, self.len) }
+    }
+
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, self.len) }
+    }
+
+    fn opaque(&mut self) {
+        self.pixels_mut()
+            .iter_mut()
+            .skip(3)
+            .step_by(4)
+            .for_each(|alpha| *alpha = 255);
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.handle.into());
+        }
+    }
+}
+
+struct Drawing {
+    dc: HDC,
+    before: HGDIOBJ,
+}
+
+struct Canvas {
+    drawing: Drawing,
+    bitmap: Bitmap,
     width: i32,
     height: i32,
 }
@@ -266,10 +305,12 @@ impl Canvas {
             let dc = CreateCompatibleDC(None);
             let before = SelectObject(dc, bitmap.into());
             Some(Self {
-                dc,
-                bitmap,
-                before,
-                bits: bits.cast(),
+                drawing: Drawing { dc, before },
+                bitmap: Bitmap {
+                    handle: bitmap,
+                    bits: bits.cast(),
+                    len: (width * height * 4) as usize,
+                },
                 width,
                 height,
             })
@@ -278,11 +319,12 @@ impl Canvas {
 
     fn pixels(&self) -> &[u8] {
         // The bitmap lives as long as the canvas and has this many bytes.
-        unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize) }
+        self.bitmap.pixels()
     }
 
-    /// Copies a part, which is cut off at the edges.
-    fn cut(&self, left: i32, top: i32, width: i32, height: i32) -> Option<Picture> {
+    /// Pack the visible rectangle at the start of the bitmap. Rows move towards
+    /// the beginning, so each source row is still intact when it is copied.
+    fn crop(&mut self, left: i32, top: i32, width: i32, height: i32) -> Option<()> {
         let (l, t) = (left.clamp(0, self.width), top.clamp(0, self.height));
         let (r, b) = (
             (left + width).clamp(0, self.width),
@@ -291,27 +333,56 @@ impl Canvas {
         if r <= l || b <= t {
             return None;
         }
-        let mut pixels = Vec::with_capacity(((r - l) * (b - t) * 4) as usize);
-        for y in t..b {
-            let row = (y * self.width * 4) as usize;
-            pixels.extend_from_slice(&self.pixels()[row + (l * 4) as usize..row + (r * 4) as usize]);
+        let pitch = (self.width * 4) as usize;
+        let row_size = ((r - l) * 4) as usize;
+        let pixels = self.bitmap.pixels_mut();
+        if l != 0 || t != 0 || r != self.width {
+            for y in t..b {
+                let from = y as usize * pitch + (l * 4) as usize;
+                pixels.copy_within(from..from + row_size, (y - t) as usize * row_size);
+            }
         }
-        // Programs leave anything they like in the fourth byte.
-        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-        Some(Picture {
-            width: (r - l) as u32,
-            height: (b - t) as u32,
-            pixels,
-        })
+        self.width = r - l;
+        self.height = b - t;
+        self.bitmap.len = row_size * self.height as usize;
+        self.bitmap.opaque();
+        Some(())
+    }
+
+    fn into_photo(self) -> Photo {
+        drop(self.drawing);
+        Photo {
+            width: self.width as u32,
+            height: self.height as u32,
+            bitmap: self.bitmap,
+        }
     }
 }
 
-impl Drop for Canvas {
+#[cfg(test)]
+#[test]
+fn cropped_bitmap_survives_capture_thread() {
+    let photo = std::thread::spawn(|| {
+        let mut canvas = Canvas::new(4, 3).unwrap();
+        for (i, p) in canvas.bitmap.pixels_mut().chunks_exact_mut(4).enumerate() {
+            p.copy_from_slice(&[i as u8, 0, 0, 0]);
+        }
+        canvas.crop(1, 1, 2, 2).unwrap();
+        canvas.into_photo()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        photo.pixels(),
+        [5, 0, 0, 255, 6, 0, 0, 255, 9, 0, 0, 255, 10, 0, 0, 255]
+    );
+}
+
+impl Drop for Drawing {
     fn drop(&mut self) {
         unsafe {
             SelectObject(self.dc, self.before);
             let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap.into());
         }
     }
 }
@@ -322,11 +393,11 @@ pub struct Screenshot {
 
 impl Screenshot {
     pub fn take(area: Area) -> Option<Self> {
-        let canvas = Canvas::new(area.width, area.height)?;
+        let mut canvas = Canvas::new(area.width, area.height)?;
         unsafe {
             let screen = GetDC(None);
             let copied = BitBlt(
-                canvas.dc,
+                canvas.drawing.dc,
                 0,
                 0,
                 area.width,
@@ -342,8 +413,7 @@ impl Screenshot {
                 return None;
             }
             // GDI leaves the alpha channel undefined. Make the screen opaque in place.
-            let pixels = std::slice::from_raw_parts_mut(canvas.bits, (area.width * area.height * 4) as usize);
-            pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
+            canvas.bitmap.opaque();
         }
         Some(Self { canvas })
     }
@@ -356,11 +426,28 @@ impl Screenshot {
 /// Also takes windows that Windows draws with the graphics card, such as browsers.
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
+pub struct Photo {
+    pub width: u32,
+    pub height: u32,
+    bitmap: Bitmap,
+}
+
+impl Photo {
+    pub fn pixels(&self) -> &[u8] {
+        self.bitmap.pixels()
+    }
+}
+
 /// Takes a picture of a window, even if others cover it. A busy program can make this slow.
-pub fn photograph(window: &Window) -> Option<Picture> {
+pub fn photograph(window: &Window) -> Option<Photo> {
     #[cfg(feature = "simulate")]
     if let Some(picture) = stand_in(window) {
-        return Some(picture);
+        let mut canvas = Canvas::new(picture.width as i32, picture.height as i32)?;
+        if canvas.bitmap.len != picture.pixels.len() {
+            return None;
+        }
+        canvas.bitmap.pixels_mut().copy_from_slice(&picture.pixels);
+        return Some(canvas.into_photo());
     }
     let target = handle(window.id);
     if window.minimized || unsafe { IsHungAppWindow(target) }.as_bool() {
@@ -369,14 +456,18 @@ pub fn photograph(window: &Window) -> Option<Picture> {
     let mut whole = RECT::default();
     unsafe { GetWindowRect(target, &mut whole) }.ok()?;
     let whole = Area::from(whole);
-    let canvas = Canvas::new(whole.width, whole.height)?;
-    if !unsafe { PrintWindow(target, canvas.dc, PW_RENDERFULLCONTENT) }.as_bool() {
+    let mut canvas = Canvas::new(whole.width, whole.height)?;
+    if !unsafe { PrintWindow(target, canvas.drawing.dc, PW_RENDERFULLCONTENT) }.as_bool() {
         return None;
     }
     let seen = visible_area(target)?;
-    let picture = canvas.cut(seen.left - whole.left, seen.top - whole.top, seen.width, seen.height)?;
+    if !unsafe { GdiFlush() }.as_bool() {
+        return None;
+    }
+    canvas.crop(seen.left - whole.left, seen.top - whole.top, seen.width, seen.height)?;
+    let picture = canvas.into_photo();
     // Some programs give an empty picture. Their icon says more.
-    let empty = picture.pixels.chunks_exact(4).step_by(97).all(|p| p[..3] == [0; 3]);
+    let empty = picture.pixels().chunks_exact(4).step_by(97).all(|p| p[..3] == [0; 3]);
     (!empty).then_some(picture)
 }
 
@@ -485,7 +576,18 @@ fn own_icon(window: HWND, size: i32) -> Option<Picture> {
             return None;
         }
         let canvas = Canvas::new(size, size)?;
-        DrawIconEx(canvas.dc, 0, 0, HICON(found as *mut _), size, size, 0, None, DI_NORMAL).ok()?;
+        DrawIconEx(
+            canvas.drawing.dc,
+            0,
+            0,
+            HICON(found as *mut _),
+            size,
+            size,
+            0,
+            None,
+            DI_NORMAL,
+        )
+        .ok()?;
         let mut pixels = canvas.pixels().to_vec();
         // Old icons have no fourth byte.
         if pixels.iter().skip(3).step_by(4).all(|a| *a == 0) {
@@ -541,17 +643,17 @@ pub fn write(text: &str, size: i32, widest: i32) -> Option<Picture> {
             right: widest,
             ..Default::default()
         };
-        let before = SelectObject(measure.dc, font.into());
-        DrawTextW(measure.dc, &mut text, &mut area, flags | DT_CALCRECT);
-        SelectObject(measure.dc, before);
+        let before = SelectObject(measure.drawing.dc, font.into());
+        DrawTextW(measure.drawing.dc, &mut text, &mut area, flags | DT_CALCRECT);
+        SelectObject(measure.drawing.dc, before);
         area.right = area.right.min(widest);
         let canvas = Canvas::new(area.right, area.bottom);
         if let Some(canvas) = &canvas {
-            let before = SelectObject(canvas.dc, font.into());
-            SetTextColor(canvas.dc, windows::Win32::Foundation::COLORREF(0xFFFFFF));
-            SetBkColor(canvas.dc, windows::Win32::Foundation::COLORREF(0));
-            DrawTextW(canvas.dc, &mut text, &mut area, flags);
-            SelectObject(canvas.dc, before);
+            let before = SelectObject(canvas.drawing.dc, font.into());
+            SetTextColor(canvas.drawing.dc, windows::Win32::Foundation::COLORREF(0xFFFFFF));
+            SetBkColor(canvas.drawing.dc, windows::Win32::Foundation::COLORREF(0));
+            DrawTextW(canvas.drawing.dc, &mut text, &mut area, flags);
+            SelectObject(canvas.drawing.dc, before);
         }
         let _ = DeleteObject(font.into());
         let canvas = canvas?;

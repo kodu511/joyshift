@@ -234,6 +234,30 @@ impl Painter {
         )
     }
 
+    /// Background cards use the same mip level we keep between openings.
+    /// Reuse one full-sized upload surface for all windows of the same size.
+    pub(super) fn photo(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        scratch: Option<&mut Option<Texture>>,
+    ) -> Result<Texture> {
+        let upload_full = || upload(&self.device, &self.context, width, height, pixels);
+        let Some(scratch) = scratch.filter(|_| width > 1024 || height > 1024) else {
+            return upload_full();
+        };
+        if let Some(full) = scratch.as_ref()
+            && full.width == width as f32
+            && full.height == height as f32
+        {
+            update(&self.context, full, pixels)?;
+        } else {
+            *scratch = Some(upload_full()?);
+        }
+        self.smaller(scratch.as_ref().unwrap())
+    }
+
     /// Upload the screen directly from its GDI bitmap, then copy the foreground
     /// window on the GPU. Neither needs a second full-sized bitmap in RAM.
     pub(super) fn screen(&self, area: Area, pixels: &[u8], front: Option<Area>) -> Result<(Texture, Option<Texture>)> {
@@ -389,8 +413,14 @@ fn upload(
     height: u32,
     pixels: &[u8],
 ) -> Result<Texture> {
-    assert_eq!(pixels.len(), width as usize * height as usize * 4);
     let texture = texture(device, width, height)?;
+    update(context, &texture, pixels)?;
+    Ok(texture)
+}
+
+fn update(context: &ID3D11DeviceContext, texture: &Texture, pixels: &[u8]) -> Result<()> {
+    let (width, height) = (texture.width as u32, texture.height as u32);
+    assert_eq!(pixels.len(), width as usize * height as usize * 4);
     unsafe {
         context.UpdateSubresource(
             &texture.view.GetResource()?,
@@ -402,7 +432,7 @@ fn upload(
         );
         context.GenerateMips(&texture.view);
     }
-    Ok(texture)
+    Ok(())
 }
 
 fn texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture> {
@@ -435,15 +465,19 @@ impl Painter {
     /// Keep a card-sized copy of a window once the full-size animation is over.
     /// The renderer has already filtered these levels for the motion blur.
     pub(super) fn preview(&self, picture: Texture) -> Result<Texture> {
+        if picture.width <= 1024.0 && picture.height <= 1024.0 {
+            return Ok(picture);
+        }
+        self.smaller(&picture)
+    }
+
+    fn smaller(&self, picture: &Texture) -> Result<Texture> {
         let (mut width, mut height) = (picture.width as u32, picture.height as u32);
         let mut level = 0;
         while width > 1024 || height > 1024 {
             width = (width / 2).max(1);
             height = (height / 2).max(1);
             level += 1;
-        }
-        if level == 0 {
-            return Ok(picture);
         }
         let small = texture(&self.device, width, height)?;
         unsafe {
