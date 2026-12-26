@@ -101,6 +101,7 @@ fn run(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     // Made ahead, so that the first press opens the switcher at once.
     let mut painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
+    let mut previews = Vec::new();
     while let Ok(ask) = asks.recv() {
         if !matches!(ask, Ask::Open) {
             continue; // came just after the switcher closed
@@ -109,14 +110,97 @@ fn run(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
             painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
         }
         if let Some(ready) = &painter
-            && let Err(e) = show(ready, asks, tell)
+            && let Err(e) = show(ready, asks, tell, &mut previews)
         {
             log!("switcher: {e}");
+            previews.clear();
             painter = None; // the graphics driver may have restarted
         }
         if tell.send(Happened::Closed).is_err() {
             return;
         }
+    }
+}
+
+/// Keep the last pictures in memory between openings. Match the owner too, since
+/// Windows can reuse a handle. The row is in most recently used order.
+struct Preview {
+    id: isize,
+    owner: (u32, u32),
+    picture: Texture,
+}
+
+fn take_preview(previews: &mut Vec<Preview>, window: &Window) -> Option<Texture> {
+    let index = previews
+        .iter()
+        .position(|p| p.id == window.id && p.owner == window.owner)?;
+    Some(previews.swap_remove(index).picture)
+}
+
+#[cfg(test)]
+#[test]
+fn minimized_preview() {
+    let painter = Painter::new().unwrap();
+    let mut window = Window {
+        id: 1,
+        owner: (12, 14),
+        title: String::from("Test"),
+        minimized: false,
+        maximized: false,
+        area: windows::Area::default(),
+    };
+    let picture = painter
+        .upload(&Picture {
+            width: 2,
+            height: 2,
+            pixels: vec![255; 16],
+        })
+        .unwrap();
+    let mut previews = Vec::new();
+    assert!(take_preview(&mut previews, &window).is_none());
+    remember(
+        vec![Item {
+            window: window.clone(),
+            size: [2.0, 2.0],
+            picture: Some(picture),
+            since: None,
+            icon: None,
+            title: None,
+            before: None,
+        }],
+        &mut previews,
+    );
+    window.minimized = true;
+    assert!(windows::photograph(&window).is_none());
+    assert!(
+        take_preview(
+            &mut previews,
+            &Window {
+                owner: (15, 16),
+                ..window.clone()
+            }
+        )
+        .is_none()
+    );
+    assert_eq!(take_preview(&mut previews, &window).unwrap().width, 2.0);
+}
+
+fn remember(items: Vec<Item>, previews: &mut Vec<Preview>) {
+    // Four bytes per pixel plus the smaller copies used for drawing at a distance.
+    let mut remaining = 64 * 1024 * 1024;
+    previews.clear();
+    for item in items {
+        let Some(picture) = item.picture else { continue };
+        let bytes = picture.width as usize * picture.height as usize * 4 * 4 / 3;
+        if bytes > remaining {
+            continue;
+        }
+        remaining -= bytes;
+        previews.push(Preview {
+            id: item.window.id,
+            owner: item.window.owner,
+            picture,
+        });
     }
 }
 
@@ -197,7 +281,12 @@ struct Closing {
     to: Option<usize>,
 }
 
-fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Result<(), String> {
+fn show(
+    painter: &Painter,
+    asks: &Receiver<Ask>,
+    tell: &Sender<Happened>,
+    previews: &mut Vec<Preview>,
+) -> Result<(), String> {
     let text = |e: ::windows::core::Error| e.to_string();
     let pressed = Instant::now();
     let Desktop {
@@ -206,6 +295,7 @@ fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Res
         screen,
     } = windows::look();
     if windows.is_empty() {
+        previews.clear();
         log!("switcher: no windows are open");
         return Ok(());
     }
@@ -228,15 +318,18 @@ fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Res
         .into_iter()
         .map(|window| Item {
             size: card_size([window.area.width as f32, window.area.height as f32], size),
+            picture: take_preview(previews, &window),
             window,
-            picture: None,
             since: None,
             icon: None,
             title: None,
             before: None,
         })
         .collect();
-    items[0].picture = first;
+    previews.clear();
+    if let Some(first) = first {
+        items[0].picture = Some(first);
+    }
     let sizes: Vec<_> = items.iter().map(|i| i.size).collect();
 
     let mut row = Row::new(items.len());
@@ -292,8 +385,12 @@ fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Res
                 Found::Icon(p) => item.icon = painter.upload(&p).ok(),
                 Found::Title(p) => item.title = painter.upload(&p).ok(),
                 Found::Photo(p) => {
-                    item.picture = painter.upload(&p).ok();
-                    item.since = Some(now);
+                    if let Ok(picture) = painter.upload(&p) {
+                        if item.picture.is_none() {
+                            item.since = Some(now);
+                        }
+                        item.picture = Some(picture);
+                    }
                 }
             }
         }
@@ -344,6 +441,7 @@ fn show(painter: &Painter, asks: &Receiver<Ask>, tell: &Sender<Happened>) -> Res
                 items.iter().filter(|i| i.title.is_some()).count(),
                 target.can_fade()
             );
+            remember(items, previews);
             return Ok(());
         }
     }
@@ -468,7 +566,7 @@ impl Scene<'_> {
         let side = (i as f32 - at).clamp(-1.0, 1.0);
         // The window in front shrinks into the row. The others come in from the side.
         let opened = self.opened;
-        let shrinks = i == 0 && item.picture.is_some() && item.since.is_none();
+        let shrinks = i == 0 && !item.window.minimized && item.picture.is_some() && item.since.is_none();
         let (mut corners, mut alpha) = if shrinks {
             (mix_corners(real, place.corners, opened), place.alpha)
         } else {

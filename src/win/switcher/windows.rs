@@ -85,6 +85,7 @@ impl Area {
 pub struct Window {
     /// The window's handle. A number, so that other threads can use it too.
     pub id: isize,
+    pub owner: (u32, u32),
     pub title: String,
     pub minimized: bool,
     pub maximized: bool,
@@ -152,6 +153,11 @@ fn describe(window: HWND) -> Option<Window> {
     if title.is_empty() {
         return None;
     }
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    if thread == 0 {
+        return None;
+    }
     let minimized = unsafe { IsIconic(window) }.as_bool();
     let mut maximized = unsafe { IsZoomed(window) }.as_bool();
     let area = if minimized {
@@ -171,6 +177,7 @@ fn describe(window: HWND) -> Option<Window> {
     };
     (area.width > 0 && area.height > 0).then_some(Window {
         id: window.0 as isize,
+        owner: (process, thread),
         title,
         minimized,
         maximized,
