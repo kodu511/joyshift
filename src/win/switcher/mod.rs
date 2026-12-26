@@ -8,7 +8,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, channel, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -114,10 +114,7 @@ fn run_switcher(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
     // Made ahead, so that the first press opens the switcher at once.
     let mut painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
     let mut previews = Vec::new();
-    while let Ok(ask) = asks.recv() {
-        if !matches!(ask, Ask::Open) {
-            continue; // came just after the switcher closed
-        }
+    while wait_for_open(asks, &mut previews, painter.as_ref()) {
         if painter.is_none() {
             painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
         }
@@ -132,6 +129,32 @@ fn run_switcher(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
         }
         if tell.send(Happened::Closed).is_err() {
             return;
+        }
+    }
+}
+
+/// Sleep until the next use. While there are saved pictures, also release closed
+/// windows even if the user never opens the switcher again.
+fn wait_for_open(asks: &Receiver<Ask>, previews: &mut Vec<Preview>, painter: Option<&Painter>) -> bool {
+    loop {
+        let next = if previews.is_empty() {
+            asks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            asks.recv_timeout(Duration::from_millis(500))
+        };
+        match next {
+            Ok(Ask::Open) => return true,
+            Ok(_) => continue, // came just after the switcher closed
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => {
+                let count = previews.len();
+                previews.retain(|p| windows::owner(p.id) == Some(p.owner));
+                if previews.len() != count
+                    && let Some(painter) = painter
+                {
+                    painter.idle();
+                }
+            }
         }
     }
 }
@@ -181,7 +204,7 @@ fn minimized_preview() {
     assert_eq!([picture.width, picture.height], [1600.0, 900.0]);
     let mut previews = Vec::new();
     assert!(take_preview(&mut previews, &window).is_none());
-    // Twelve maximized windows exceed the former 16 MiB limit even after resizing.
+    // Twelve windows exceed the former 16 MiB limit.
     let other_pictures = (2..=12).map(|_| {
         painter
             .upload(&Picture {
@@ -204,7 +227,7 @@ fn minimized_preview() {
             before: None,
         })
         .collect();
-    remember(&painter, items, &mut previews);
+    remember(items, &mut previews);
     window.minimized = true;
     assert!(windows::photograph(&window).is_none());
     assert!(
@@ -218,16 +241,52 @@ fn minimized_preview() {
         .is_none()
     );
     let saved = take_preview(&mut previews, &window).unwrap();
-    assert_eq!([saved.width, saved.height], [800.0, 450.0]);
+    assert_eq!([saved.width, saved.height], [1600.0, 900.0]);
     for id in (2..=12).rev() {
         window.id = id;
         assert!(take_preview(&mut previews, &window).is_some());
     }
 }
 
-fn remember(painter: &Painter, items: Vec<Item>, previews: &mut Vec<Preview>) {
+#[test]
+fn closed_window_releases_only_its_preview_while_idle() {
+    let painter = Painter::new().unwrap();
+    let area = windows::Area {
+        width: 32,
+        height: 32,
+        ..Default::default()
+    };
+    let still_open = Target::new(&painter, area).unwrap();
+    let closing = Target::new(&painter, area).unwrap();
+    let mut previews = [still_open.id(), closing.id()]
+        .into_iter()
+        .map(|id| Preview {
+            id,
+            owner: windows::owner(id).unwrap(),
+            picture: painter
+                .upload(&Picture {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![255; 4],
+                })
+                .unwrap(),
+        })
+        .collect();
+    drop(closing);
+    let (send, asks) = channel();
+    let wake = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(750));
+        send.send(Ask::Open).unwrap();
+    });
+    assert!(wait_for_open(&asks, &mut previews, Some(&painter)));
+    wake.join().unwrap();
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].id, still_open.id());
+}
+
+fn remember(items: Vec<Item>, previews: &mut Vec<Preview>) {
     for item in items {
-        let Some(picture) = item.picture.and_then(|p| painter.preview(p).ok()) else {
+        let Some(picture) = item.picture else {
             continue;
         };
         previews.push(Preview {
@@ -369,7 +428,6 @@ fn show(
         None
     };
     let mut live_frames = 0;
-    let mut scratch = None;
 
     let mut row = Row::new(items.len());
     let start = Instant::now();
@@ -419,28 +477,16 @@ fn show(
             closing = Some(cancel(&mut row, in_front, now));
         }
         // One at a time, as a large picture takes a good part of a frame.
-        let next = found.try_recv();
-        if matches!(next, Err(std::sync::mpsc::TryRecvError::Disconnected)) {
-            scratch = None;
-        }
-        if let Ok((i, found)) = next {
+        if let Ok((i, found)) = found.try_recv() {
             let item = &mut items[i];
             match found {
                 Found::Icon(p) => item.icon = painter.upload(&p).ok(),
                 Found::Title(p) => item.title = painter.upload(&p).ok(),
                 Found::Photo(_) if i == 0 && live_frames > 0 => {}
                 Found::Photo(p) => {
-                    let photo = painter.photo(
-                        p.width,
-                        p.height,
-                        p.pixels(),
-                        if i == 0 { None } else { Some(&mut scratch) },
-                    );
-                    if let Ok(picture) = photo {
-                        if item.picture.is_none() {
-                            item.since = Some(now);
-                        }
-                        item.picture = Some(picture);
+                    let first = item.picture.is_none();
+                    if painter.photo(&p, &mut item.picture).is_ok() && first {
+                        item.since = Some(now);
                     }
                 }
             }
@@ -504,7 +550,7 @@ fn show(
                 items.iter().filter(|i| i.title.is_some()).count(),
                 target.can_fade()
             );
-            remember(painter, items, previews);
+            remember(items, previews);
             return Ok(());
         }
     }

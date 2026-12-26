@@ -234,28 +234,23 @@ impl Painter {
         )
     }
 
-    /// Background cards use the same mip level we keep between openings.
-    /// Reuse one full-sized upload surface for all windows of the same size.
-    pub(super) fn photo(
-        &self,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-        scratch: Option<&mut Option<Texture>>,
-    ) -> Result<Texture> {
-        let upload_full = || upload(&self.device, &self.context, width, height, pixels);
-        let Some(scratch) = scratch.filter(|_| width > 1024 || height > 1024) else {
-            return upload_full();
-        };
-        if let Some(full) = scratch.as_ref()
-            && full.width == width as f32
-            && full.height == height as f32
+    /// Keep the original pixels for the expansion. Refresh a matching texture
+    /// in place so that opening the row again doesn't allocate a second copy.
+    pub(super) fn photo(&self, photo: &super::windows::Photo, picture: &mut Option<Texture>) -> Result<()> {
+        if let Some(full) = picture.as_ref()
+            && full.width == photo.width as f32
+            && full.height == photo.height as f32
         {
-            update(&self.context, full, pixels)?;
-        } else {
-            *scratch = Some(upload_full()?);
+            return update(&self.context, full, photo.pixels());
         }
-        self.smaller(scratch.as_ref().unwrap())
+        *picture = Some(upload(
+            &self.device,
+            &self.context,
+            photo.width,
+            photo.height,
+            photo.pixels(),
+        )?);
+        Ok(())
     }
 
     /// Upload the screen directly from its GDI bitmap, then copy the foreground
@@ -462,40 +457,6 @@ fn texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture> {
 }
 
 impl Painter {
-    /// Keep a card-sized copy of a window once the full-size animation is over.
-    /// The renderer has already filtered these levels for the motion blur.
-    pub(super) fn preview(&self, picture: Texture) -> Result<Texture> {
-        if picture.width <= 1024.0 && picture.height <= 1024.0 {
-            return Ok(picture);
-        }
-        self.smaller(&picture)
-    }
-
-    fn smaller(&self, picture: &Texture) -> Result<Texture> {
-        let (mut width, mut height) = (picture.width as u32, picture.height as u32);
-        let mut level = 0;
-        while width > 1024 || height > 1024 {
-            width = (width / 2).max(1);
-            height = (height / 2).max(1);
-            level += 1;
-        }
-        let small = texture(&self.device, width, height)?;
-        unsafe {
-            self.context.CopySubresourceRegion(
-                &small.view.GetResource()?,
-                0,
-                0,
-                0,
-                0,
-                &picture.view.GetResource()?,
-                level,
-                None,
-            );
-            self.context.GenerateMips(&small.view);
-        }
-        Ok(small)
-    }
-
     /// Drop the last frame's bindings and let the driver release its scratch buffers.
     pub(super) fn idle(&self) {
         unsafe {
@@ -613,6 +574,11 @@ unsafe extern "system" fn respond(window: HWND, message: u32, wide: WPARAM, long
 }
 
 impl Target {
+    #[cfg(test)]
+    pub(super) fn id(&self) -> isize {
+        self.window.0 as isize
+    }
+
     /// Makes the window. It shows with the first picture.
     pub fn new(painter: &Painter, area: Area) -> Result<Self> {
         unsafe {
