@@ -97,6 +97,12 @@ fn handle(id: isize) -> HWND {
     HWND(id as *mut _)
 }
 
+pub fn owner(id: isize) -> Option<(u32, u32)> {
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(handle(id), Some(&mut process)) };
+    (thread != 0).then_some((process, thread))
+}
+
 fn attribute<T: Default>(window: HWND, which: DWMWINDOWATTRIBUTE) -> Option<T> {
     let mut value = T::default();
     let size = size_of::<T>() as u32;
@@ -153,11 +159,7 @@ fn describe(window: HWND) -> Option<Window> {
     if title.is_empty() {
         return None;
     }
-    let mut process = 0;
-    let thread = unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-    if thread == 0 {
-        return None;
-    }
+    let owner = owner(window.0 as isize)?;
     let minimized = unsafe { IsIconic(window) }.as_bool();
     let mut maximized = unsafe { IsZoomed(window) }.as_bool();
     let area = if minimized {
@@ -177,7 +179,7 @@ fn describe(window: HWND) -> Option<Window> {
     };
     (area.width > 0 && area.height > 0).then_some(Window {
         id: window.0 as isize,
-        owner: (process, thread),
+        owner,
         title,
         minimized,
         maximized,

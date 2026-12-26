@@ -136,8 +136,7 @@ fn run_switcher(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
     }
 }
 
-/// Keep the last pictures in memory between openings. Match the owner too, since
-/// Windows can reuse a handle. The row is in most recently used order.
+/// One picture per open window. Match the owner too, since Windows can reuse a handle.
 struct Preview {
     id: isize,
     owner: (u32, u32),
@@ -182,19 +181,30 @@ fn minimized_preview() {
     assert_eq!([picture.width, picture.height], [1600.0, 900.0]);
     let mut previews = Vec::new();
     assert!(take_preview(&mut previews, &window).is_none());
-    remember(
-        &painter,
-        vec![Item {
-            window: window.clone(),
-            size: [2.0, 2.0],
+    // Twelve maximized windows exceed the former 16 MiB limit even after resizing.
+    let other_pictures = (2..=12).map(|_| {
+        painter
+            .upload(&Picture {
+                width: 960,
+                height: 540,
+                pixels: vec![255; 960 * 540 * 4],
+            })
+            .unwrap()
+    });
+    let items = std::iter::once(picture)
+        .chain(other_pictures)
+        .zip(1..)
+        .map(|(picture, id)| Item {
+            window: Window { id, ..window.clone() },
+            size: [800.0, 450.0],
             picture: Some(picture),
             since: None,
             icon: None,
             title: None,
             before: None,
-        }],
-        &mut previews,
-    );
+        })
+        .collect();
+    remember(&painter, items, &mut previews);
     window.minimized = true;
     assert!(windows::photograph(&window).is_none());
     assert!(
@@ -209,21 +219,17 @@ fn minimized_preview() {
     );
     let saved = take_preview(&mut previews, &window).unwrap();
     assert_eq!([saved.width, saved.height], [800.0, 450.0]);
+    for id in (2..=12).rev() {
+        window.id = id;
+        assert!(take_preview(&mut previews, &window).is_some());
+    }
 }
 
 fn remember(painter: &Painter, items: Vec<Item>, previews: &mut Vec<Preview>) {
-    // Four bytes per pixel plus the smaller copies used for drawing at a distance.
-    let mut remaining = 16 * 1024 * 1024;
-    previews.clear();
     for item in items {
         let Some(picture) = item.picture.and_then(|p| painter.preview(p).ok()) else {
             continue;
         };
-        let bytes = picture.width as usize * picture.height as usize * 4 * 4 / 3;
-        if bytes > remaining {
-            continue;
-        }
-        remaining -= bytes;
         previews.push(Preview {
             id: item.window.id,
             owner: item.window.owner,
@@ -323,8 +329,9 @@ fn show(
         in_front,
         screen,
     } = windows::look();
+    // A window can temporarily disappear from the row, for example on another desktop.
+    previews.retain(|p| windows::owner(p.id) == Some(p.owner));
     if windows.is_empty() {
-        previews.clear();
         log!("switcher: no windows are open");
         return Ok(());
     }
@@ -349,7 +356,6 @@ fn show(
             before: None,
         })
         .collect();
-    previews.clear();
     if let Some(first) = first {
         items[0].picture = Some(first);
     }

@@ -41,7 +41,7 @@ The window you started from stays live until you pick a window or cancel. A vide
 
 Each move taps from one side of the controller to the other, the way the row moves. The end of the row gives one firmer tap. The haptics slider under **Mouse mode** sets how strong the taps are, also while mouse mode is off. The switcher closes by itself after 20 seconds without a move, and stays off during games, like the rest of the remote.
 
-For a minimized window, JoyShift shows the last picture it captured while the switcher was open. It keeps recent pictures in memory until you quit. If there is no picture yet or it has been dropped to make room, you see the app icon.
+For a minimized window, JoyShift shows the last picture it captured while the switcher was open. It keeps one small preview per open window in memory. The cache grows as you open more windows and clears when you quit. If JoyShift has never captured a window, you see its app icon.
 
 ## Use it as a mouse
 
