@@ -16,6 +16,8 @@ sdl3-sys = { version = "0.6", features = ["build-from-source-static"] }
 tray-icon = "0.29"
 wmi = "0.18"
 windows = { version = "0.62", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D_Fxc",
@@ -33,6 +35,8 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

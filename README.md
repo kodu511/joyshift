@@ -31,6 +31,8 @@ The remote ignores the controller while a full-screen program is in front, unles
 
 Hold **both triggers**. The window in front shrinks into a row of all your open windows.
 
+The window you started from stays live until you pick a window or cancel. A video playing there can keep playing in its card as you scroll. Windows may show a capture border around that window. If Windows can't supply live frames, JoyShift uses a still picture.
+
 | Control | Action |
 |---|---|
 | Either stick left or right | Move through the row. Hold it to keep going, and push further to go faster |

@@ -1,6 +1,7 @@
 //! The window switcher: a row of the open windows that the stick moves through.
 
 mod draw;
+mod live;
 mod windows;
 
 use std::{
@@ -14,13 +15,17 @@ use std::{
 };
 
 use ::windows::Win32::{
-    System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
+    System::{
+        Com::{COINIT_MULTITHREADED, CoInitializeEx},
+        WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    },
     UI::HiDpi::GetDpiForSystem,
 };
 
 use super::log::log;
 use crate::switcher::{Corners, Place, Row, arrange, card_size, mix, mix_corners, rectangle, settle};
 use draw::{Card, Painter, Target, Texture};
+use live::Live;
 use windows::{Desktop, Picture, Screenshot, Window};
 
 #[derive(Debug)]
@@ -97,8 +102,15 @@ impl Switcher {
 }
 
 fn run(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
-    // Icons need it.
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // The switcher uses WinRT for live frames and COM for the Windows shell.
+    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    run_switcher(asks, tell);
+    if initialized {
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn run_switcher(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
     // Made ahead, so that the first press opens the switcher at once.
     let mut painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
     let mut previews = Vec::new();
@@ -331,6 +343,15 @@ fn show(
         items[0].picture = Some(first);
     }
     let sizes: Vec<_> = items.iter().map(|i| i.size).collect();
+    let mut live = if in_front && !items[0].window.minimized {
+        Live::start(painter, items[0].window.id)
+            .inspect_err(|e| log!("switcher: live preview unavailable: {e}"))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let mut live_frames = 0;
 
     let mut row = Row::new(items.len());
     let start = Instant::now();
@@ -362,6 +383,7 @@ fn show(
                     }
                 }
                 Ask::Pick => {
+                    live = None;
                     let chosen = row.chosen();
                     let window = &items[chosen].window;
                     // It comes to the front behind the switcher, so it is there when the switcher is gone.
@@ -384,6 +406,7 @@ fn show(
             match found {
                 Found::Icon(p) => item.icon = painter.upload(&p).ok(),
                 Found::Title(p) => item.title = painter.upload(&p).ok(),
+                Found::Photo(_) if i == 0 && live_frames > 0 => {}
                 Found::Photo(p) => {
                     if let Ok(picture) = painter.upload(&p) {
                         if item.picture.is_none() {
@@ -391,6 +414,18 @@ fn show(
                         }
                         item.picture = Some(picture);
                     }
+                }
+            }
+        }
+        if closing.is_some() {
+            live = None;
+        } else if let Some(source) = &mut live {
+            match source.update(painter, &mut items[0].picture) {
+                Ok(true) => live_frames += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    log!("switcher: live preview stopped: {e}");
+                    live = None;
                 }
             }
         }
@@ -435,7 +470,7 @@ fn show(
         }
         if ending >= CLOSING {
             log!(
-                "switcher: closed, {slow} of {frames} frames were slow, {} pictures, {} icons, {} titles, fades: {}",
+                "switcher: closed, {slow} of {frames} frames were slow, {live_frames} live frames, {} pictures, {} icons, {} titles, fades: {}",
                 items.iter().filter(|i| i.picture.is_some()).count(),
                 items.iter().filter(|i| i.icon.is_some()).count(),
                 items.iter().filter(|i| i.title.is_some()).count(),

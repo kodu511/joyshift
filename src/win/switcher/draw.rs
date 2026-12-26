@@ -89,8 +89,8 @@ const PLAIN: [f32; 4] = [0.1, 0.102, 0.108, 1.0];
 
 /// The parts that take a moment to make, kept while the program runs.
 pub struct Painter {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    pub(super) device: ID3D11Device,
+    pub(super) context: ID3D11DeviceContext,
     corner: ID3D11VertexShader,
     card: ID3D11PixelShader,
     shadow: ID3D11PixelShader,
@@ -334,9 +334,19 @@ impl Painter {
 }
 
 fn upload(device: &ID3D11Device, context: &ID3D11DeviceContext, picture: &Picture) -> Result<Texture> {
+    let texture = texture(device, picture.width, picture.height)?;
+    unsafe {
+        let pixels = picture.pixels.as_ptr().cast::<c_void>();
+        context.UpdateSubresource(&texture.view.GetResource()?, 0, None, pixels, picture.width * 4, 0);
+        context.GenerateMips(&texture.view);
+    }
+    Ok(texture)
+}
+
+fn texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture> {
     let shape = D3D11_TEXTURE2D_DESC {
-        Width: picture.width,
-        Height: picture.height,
+        Width: width,
+        Height: height,
         MipLevels: 0, // all of them
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
@@ -350,16 +360,45 @@ fn upload(device: &ID3D11Device, context: &ID3D11DeviceContext, picture: &Pictur
     unsafe {
         device.CreateTexture2D(&shape, None, Some(&mut texture))?;
         let texture: ID3D11Texture2D = made(texture);
-        let pixels = picture.pixels.as_ptr().cast::<c_void>();
-        context.UpdateSubresource(&texture, 0, None, pixels, picture.width * 4, 0);
         device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
-        let view: ID3D11ShaderResourceView = made(view);
-        context.GenerateMips(&view);
         Ok(Texture {
-            view,
-            width: picture.width as f32,
-            height: picture.height as f32,
+            view: made(view),
+            width: width as f32,
+            height: height as f32,
         })
+    }
+}
+
+impl Painter {
+    /// Copy the frame before returning its surface to the capture pool. The same
+    /// texture can then be drawn with motion blur and kept as the last preview.
+    pub(super) fn copy_frame(
+        &self,
+        source: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        picture: &mut Option<Texture>,
+    ) -> Result<()> {
+        if !picture
+            .as_ref()
+            .is_some_and(|p| p.width == width as f32 && p.height == height as f32)
+        {
+            *picture = Some(texture(&self.device, width, height)?);
+        }
+        let view = &picture.as_ref().unwrap().view;
+        let bounds = D3D11_BOX {
+            right: width,
+            bottom: height,
+            back: 1,
+            ..Default::default()
+        };
+        unsafe {
+            self.context.PSSetShaderResources(0, Some(&[None]));
+            self.context
+                .CopySubresourceRegion(&view.GetResource()?, 0, 0, 0, 0, source, 0, Some(&bounds));
+            self.context.GenerateMips(view);
+        }
+        Ok(())
     }
 }
 
