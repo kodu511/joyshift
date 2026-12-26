@@ -91,7 +91,7 @@ The rest is in `config.json`. Right-click the icon near the clock, choose **Open
 
 After changing `ui/src/`, run `npm install` once and then `npm run build` in `ui/`. Rust needs only `ui/dist/`.
 
-`cargo test` runs the tests. `cargo build --release` builds the program. On Windows that needs Rust, CMake and the Visual Studio C++ build tools, because SDL3 is built from source. The released file was built on Linux with `--target x86_64-pc-windows-gnu`. Building on Windows itself has not been tried yet.
+`cargo test` runs the tests. `cargo build --release` builds the program. On Windows that needs Rust, CMake and the Visual Studio C++ build tools, because SDL3 is built from source. The Windows build was tested with MSVC and Ninja. The 1.0 release was built on Linux with `--target x86_64-pc-windows-gnu`.
 
 `cargo run --features simulate` plugs in a simulated controller that plays fixed presses and logs its motors. It listens to the recording device instead of the speakers, because Wine cannot listen to speakers. With `JOYSHIFT_FRAMES` set to a folder, it saves every frame of the window switcher there. `cargo run --features simulate -- switcher` only opens the switcher, moves through it and goes back. `joyshift-log.txt`, next to the program, records what each press did.
 
