@@ -1,6 +1,6 @@
 //! Draws the switcher with Direct3D 11, in a window that covers the screen.
 
-use std::{ffi::c_void, mem::size_of};
+use std::mem::size_of;
 
 use windows::{
     Win32::{
@@ -22,7 +22,7 @@ use windows::{
                     DXGI_SAMPLE_DESC,
                 },
                 DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice1, IDXGIFactory2, IDXGISwapChain1,
+                DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISwapChain1,
             },
         },
         System::LibraryLoader::GetModuleHandleW,
@@ -209,7 +209,7 @@ impl Painter {
             height: 1,
             pixels: vec![255; 4],
         };
-        let blank = upload(&device, &context, &white).map_err(text)?;
+        let blank = upload(&device, &context, white.width, white.height, &white.pixels).map_err(text)?;
         Ok(Self {
             device,
             context,
@@ -225,7 +225,56 @@ impl Painter {
     }
 
     pub fn upload(&self, picture: &Picture) -> Result<Texture> {
-        upload(&self.device, &self.context, picture)
+        upload(
+            &self.device,
+            &self.context,
+            picture.width,
+            picture.height,
+            &picture.pixels,
+        )
+    }
+
+    /// Upload the screen directly from its GDI bitmap, then copy the foreground
+    /// window on the GPU. Neither needs a second full-sized bitmap in RAM.
+    pub(super) fn screen(&self, area: Area, pixels: &[u8], front: Option<Area>) -> Result<(Texture, Option<Texture>)> {
+        let behind = upload(
+            &self.device,
+            &self.context,
+            area.width as u32,
+            area.height as u32,
+            pixels,
+        )?;
+        let Some(front) = front else { return Ok((behind, None)) };
+        let left = (front.left - area.left).max(0) as u32;
+        let top = (front.top - area.top).max(0) as u32;
+        let right = (front.left + front.width - area.left).min(area.width) as u32;
+        let bottom = (front.top + front.height - area.top).min(area.height) as u32;
+        if right <= left || bottom <= top {
+            return Ok((behind, None));
+        }
+        let bounds = D3D11_BOX {
+            left,
+            top,
+            right,
+            bottom,
+            back: 1,
+            ..Default::default()
+        };
+        let first = texture(&self.device, right - left, bottom - top)?;
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &first.view.GetResource()?,
+                0,
+                0,
+                0,
+                0,
+                &behind.view.GetResource()?,
+                0,
+                Some(&bounds),
+            );
+            self.context.GenerateMips(&first.view);
+        }
+        Ok((behind, Some(first)))
     }
 
     fn quad(&self, target: &Target, shader: &ID3D11PixelShader, texture: &Texture, settings: &Settings) {
@@ -333,11 +382,24 @@ impl Painter {
     }
 }
 
-fn upload(device: &ID3D11Device, context: &ID3D11DeviceContext, picture: &Picture) -> Result<Texture> {
-    let texture = texture(device, picture.width, picture.height)?;
+fn upload(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<Texture> {
+    assert_eq!(pixels.len(), width as usize * height as usize * 4);
+    let texture = texture(device, width, height)?;
     unsafe {
-        let pixels = picture.pixels.as_ptr().cast::<c_void>();
-        context.UpdateSubresource(&texture.view.GetResource()?, 0, None, pixels, picture.width * 4, 0);
+        context.UpdateSubresource(
+            &texture.view.GetResource()?,
+            0,
+            None,
+            pixels.as_ptr().cast(),
+            width * 4,
+            0,
+        );
         context.GenerateMips(&texture.view);
     }
     Ok(texture)
@@ -370,6 +432,47 @@ fn texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture> {
 }
 
 impl Painter {
+    /// Keep a card-sized copy of a window once the full-size animation is over.
+    /// The renderer has already filtered these levels for the motion blur.
+    pub(super) fn preview(&self, picture: Texture) -> Result<Texture> {
+        let (mut width, mut height) = (picture.width as u32, picture.height as u32);
+        let mut level = 0;
+        while width > 1024 || height > 1024 {
+            width = (width / 2).max(1);
+            height = (height / 2).max(1);
+            level += 1;
+        }
+        if level == 0 {
+            return Ok(picture);
+        }
+        let small = texture(&self.device, width, height)?;
+        unsafe {
+            self.context.CopySubresourceRegion(
+                &small.view.GetResource()?,
+                0,
+                0,
+                0,
+                0,
+                &picture.view.GetResource()?,
+                level,
+                None,
+            );
+            self.context.GenerateMips(&small.view);
+        }
+        Ok(small)
+    }
+
+    /// Drop the last frame's bindings and let the driver release its scratch buffers.
+    pub(super) fn idle(&self) {
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+            if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+                device.Trim();
+            }
+        }
+    }
+
     /// Copy the frame before returning its surface to the capture pool. The same
     /// texture can then be drawn with motion blur and kept as the last preview.
     pub(super) fn copy_frame(

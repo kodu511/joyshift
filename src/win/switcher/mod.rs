@@ -8,7 +8,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, channel, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -121,12 +121,14 @@ fn run_switcher(asks: &Receiver<Ask>, tell: &Sender<Happened>) {
         if painter.is_none() {
             painter = Painter::new().inspect_err(|e| log!("switcher: {e}")).ok();
         }
-        if let Some(ready) = &painter
-            && let Err(e) = show(ready, asks, tell, &mut previews)
-        {
-            log!("switcher: {e}");
-            previews.clear();
-            painter = None; // the graphics driver may have restarted
+        if let Some(ready) = &painter {
+            if let Err(e) = show(ready, asks, tell, &mut previews) {
+                log!("switcher: {e}");
+                previews.clear();
+                painter = None; // the graphics driver may have restarted
+            } else {
+                ready.idle();
+            }
         }
         if tell.send(Happened::Closed).is_err() {
             return;
@@ -161,16 +163,27 @@ fn minimized_preview() {
         maximized: false,
         area: windows::Area::default(),
     };
-    let picture = painter
-        .upload(&Picture {
-            width: 2,
-            height: 2,
-            pixels: vec![255; 16],
-        })
+    let screen = windows::Area {
+        left: -100,
+        top: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let front = windows::Area {
+        left: 0,
+        top: 0,
+        width: 1600,
+        height: 900,
+    };
+    let (_, picture) = painter
+        .screen(screen, &vec![255; 1920 * 1080 * 4], Some(front))
         .unwrap();
+    let picture = picture.unwrap();
+    assert_eq!([picture.width, picture.height], [1600.0, 900.0]);
     let mut previews = Vec::new();
     assert!(take_preview(&mut previews, &window).is_none());
     remember(
+        &painter,
         vec![Item {
             window: window.clone(),
             size: [2.0, 2.0],
@@ -194,15 +207,18 @@ fn minimized_preview() {
         )
         .is_none()
     );
-    assert_eq!(take_preview(&mut previews, &window).unwrap().width, 2.0);
+    let saved = take_preview(&mut previews, &window).unwrap();
+    assert_eq!([saved.width, saved.height], [800.0, 450.0]);
 }
 
-fn remember(items: Vec<Item>, previews: &mut Vec<Preview>) {
+fn remember(painter: &Painter, items: Vec<Item>, previews: &mut Vec<Preview>) {
     // Four bytes per pixel plus the smaller copies used for drawing at a distance.
-    let mut remaining = 64 * 1024 * 1024;
+    let mut remaining = 16 * 1024 * 1024;
     previews.clear();
     for item in items {
-        let Some(picture) = item.picture else { continue };
+        let Some(picture) = item.picture.and_then(|p| painter.preview(p).ok()) else {
+            continue;
+        };
         let bytes = picture.width as usize * picture.height as usize * 4 * 4 / 3;
         if bytes > remaining {
             continue;
@@ -247,7 +263,8 @@ const FADE_FROM: f32 = 0.22;
 
 /// Gets pictures, icons and titles on other threads, nearest window first.
 fn gather(windows: &[Window], have_first: bool, scale: f32, widest: i32) -> Receiver<(usize, Found)> {
-    let (send, found) = channel();
+    // A burst of captures must not queue a full-sized bitmap for every open window.
+    let (send, found) = sync_channel(2);
     let windows: Arc<[Window]> = windows.into();
     let small = |size: f32| (size * scale) as i32;
     let (icon_size, title_size) = (small(96.0), small(19.0));
@@ -312,19 +329,13 @@ fn show(
         return Ok(());
     }
     let shot = Screenshot::take(screen).ok_or("could not copy the screen")?;
-    let behind = painter
-        .upload(&shot.whole().ok_or("the screen has no size")?)
-        .map_err(text)?;
+    let front = (in_front && windows[0].area.is_inside(&screen, 1)).then_some(windows[0].area);
+    let (behind, first) = painter.screen(screen, shot.pixels(), front).map_err(text)?;
+    drop(shot);
     let mut target = Target::new(painter, screen).map_err(text)?;
     let size = target.size;
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
 
-    // The window in front is already in the copy of the screen, so it can start to move at once.
-    let first = (in_front && windows[0].area.is_inside(&screen, 1))
-        .then(|| shot.part(windows[0].area))
-        .flatten()
-        .and_then(|p| painter.upload(&p).ok());
-    drop(shot);
     let found = gather(&windows, first.is_some(), scale, (size[0] * 0.45) as i32);
     let mut items: Vec<Item> = windows
         .into_iter()
@@ -476,7 +487,7 @@ fn show(
                 items.iter().filter(|i| i.title.is_some()).count(),
                 target.can_fade()
             );
-            remember(items, previews);
+            remember(painter, items, previews);
             return Ok(());
         }
     }

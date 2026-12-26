@@ -10,9 +10,9 @@ use windows::{
             Gdi::{
                 ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CLIP_DEFAULT_PRECIS,
                 CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT,
-                DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, GetDC, GetDIBits,
-                GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-                OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetTextColor,
+                DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, GdiFlush, GetDC,
+                GetDIBits, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromWindow, OUT_DEFAULT_PRECIS, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetTextColor,
             },
         },
         Storage::{
@@ -316,7 +316,6 @@ impl Drop for Canvas {
 
 pub struct Screenshot {
     canvas: Canvas,
-    area: Area,
 }
 
 impl Screenshot {
@@ -337,17 +336,18 @@ impl Screenshot {
             );
             ReleaseDC(None, screen);
             copied.ok()?;
+            if !GdiFlush().as_bool() {
+                return None;
+            }
+            // GDI leaves the alpha channel undefined. Make the screen opaque in place.
+            let pixels = std::slice::from_raw_parts_mut(canvas.bits, (area.width * area.height * 4) as usize);
+            pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
         }
-        Some(Self { canvas, area })
+        Some(Self { canvas })
     }
 
-    pub fn whole(&self) -> Option<Picture> {
-        self.canvas.cut(0, 0, self.area.width, self.area.height)
-    }
-
-    pub fn part(&self, area: Area) -> Option<Picture> {
-        let (left, top) = (area.left - self.area.left, area.top - self.area.top);
-        self.canvas.cut(left, top, area.width, area.height)
+    pub fn pixels(&self) -> &[u8] {
+        self.canvas.pixels()
     }
 }
 
