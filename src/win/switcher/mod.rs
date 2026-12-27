@@ -697,7 +697,13 @@ impl Scene<'_> {
         if alpha <= 0.002 {
             return;
         }
-        let before = mix_corners(corners, last, self.shutter);
+        // The selected window should be readable throughout the zoom. Blending
+        // its previous positions smears the text until the fade is almost over.
+        let before = if self.closed > 0.0 && self.to == Some(i) {
+            corners
+        } else {
+            mix_corners(corners, last, self.shutter)
+        };
         // Maximized windows have square corners.
         let radius = if item.window.maximized { 8.0 * row_part } else { 8.0 } * self.scale;
         // How wide the card really is now, for its corners and edge.

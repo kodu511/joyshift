@@ -383,7 +383,10 @@ impl Painter {
             .abs()
             .max((card.corners[2][1] - card.corners[1][1]).abs());
         let shrink = texture.height / height.max(1.0);
+        // At rest and during the final zoom, favor the sharper of the two
+        // adjacent mip levels. Keep the wider filter for fast sideways motion.
         let step = (moved / samples * 0.5).max(1.0);
+        let detail = if samples == 1.0 { 0.5 } else { 0.0 };
         let settings = Settings {
             path,
             area: area(&[card.before, card.corners], 2.0, target),
@@ -392,7 +395,7 @@ impl Painter {
             alpha: card.alpha,
             plain: if card.texture.is_some() { 0.0 } else { 1.0 },
             samples,
-            lod: (shrink * step).log2().max(0.0),
+            lod: ((shrink * step).log2() - detail).max(0.0),
             edge: card.edge,
             light: card.light,
             ..blank(target)
