@@ -1,3 +1,31 @@
+# JoyShift 2.0
+
+## Mouse mode
+
+Hold **View** (Share or Create on PlayStation) and click the right stick to toggle mouse mode. Move either stick to steer the pointer. Small pushes let you aim precisely. Push further to cross the screen quickly.
+
+Use LB to click or drag and RB to right-click. Hold a trigger and move a stick to scroll. In **Mouse mode**, you can set a separate speed for each stick and adjust the strength of the vibration taps.
+
+## Window switcher
+
+Hold both triggers to open the window switcher. Move either stick left or right to browse. Release the triggers or press A / Cross to select a window. Press B / Circle to cancel.
+
+The starting window can keep playing video while you browse. Minimized windows show their last saved preview or their app icon. The selected window stays sharp as it expands.
+
+## Install or upgrade
+
+Download `JoyShift-2.0-windows.zip` and extract it. Quit JoyShift from the tray before replacing an older copy of `joyshift.exe`. Keep your existing `config.json` beside the executable to retain your settings.
+
+Run `joyshift.exe` and connect your controller. This unsigned x64 build requires Windows 10 or 11, Microsoft Edge WebView2 Runtime and the Microsoft Visual C++ x64 Redistributable.
+
+## Model credits
+- DualSense model: based on ["Dualsense"](https://sketchfab.com/3d-models/dualsense-98bcc300aba0450a83f7a044f616b544) by [Chizuko V](https://sketchfab.com/chizuk0), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Cut into moving parts and recolored.
+- Xbox model: based on ["Xbox Elite Controller"](https://sketchfab.com/3d-models/xbox-elite-controller-32aad0ff25f7446b8afe649ea3cc9e43) by [Rusfort](https://sketchfab.com/Rusfort), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Reshaped into the standard controller, recolored and cut into moving parts.
+
+DualSense and PlayStation are trademarks of Sony. Xbox is a trademark of Microsoft. Neither company has anything to do with JoyShift.
+
+---
+
 # JoyShift 1.0
 
 JoyShift turns a game controller into a remote for your PC when you are not playing. It can also make the controller vibrate along with your music and movies.
@@ -41,3 +69,4 @@ To update from an older copy, replace both files and keep your `config.json`. Yo
 - Xbox model: based on ["Xbox Elite Controller"](https://sketchfab.com/3d-models/xbox-elite-controller-32aad0ff25f7446b8afe649ea3cc9e43) by [Rusfort](https://sketchfab.com/Rusfort), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Reshaped into the standard controller, recolored and cut into moving parts.
 
 DualSense and PlayStation are trademarks of Sony. Xbox is a trademark of Microsoft. Neither company has anything to do with JoyShift.
+
