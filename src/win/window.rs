@@ -21,6 +21,9 @@ use crate::config::{Config, Looks, MouseSettings, Vibration};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Show {
+    Frame {
+        maximized: bool,
+    },
     Pad {
         connected: bool,
         name: String,
@@ -86,6 +89,10 @@ impl From<&Config> for ShownConfig {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Ask {
     Ready,
+    Drag,
+    Minimize,
+    Maximize,
+    Close,
     Pause {
         on: bool,
     },
@@ -142,16 +149,17 @@ impl View {
         target: &EventLoopWindowTarget<Event>,
         proxy: EventLoopProxy<Event>,
         context: &mut WebContext,
-        icon: (Vec<u8>, u32),
     ) -> Result<Self, String> {
-        let (pixels, size) = icon;
+        let (pixels, size) = super::icon(256);
         let window = WindowBuilder::new()
             .with_title(NAME)
-            .with_theme(Some(Theme::Light))
+            .with_theme(Some(Theme::Dark))
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
             .with_window_icon(Icon::from_rgba(pixels, size, size).ok())
             .with_inner_size(LogicalSize::new(1180.0, 760.0))
             .with_min_inner_size(LogicalSize::new(900.0, 640.0))
-            .with_background_color((205, 205, 205, 255))
+            .with_background_color((43, 43, 43, 255))
             .with_drag_and_drop(false)
             .build(target)
             .map_err(|e| format!("Could not open the window: {e}"))?;
@@ -167,7 +175,7 @@ impl View {
             .with_url("joyshift://localhost/")
             // The page never leaves the program, so links and dropped files go nowhere.
             .with_navigation_handler(|url| url.starts_with("joyshift:") || url.starts_with("http://joyshift."))
-            .with_background_color((205, 205, 205, 255))
+            .with_background_color((43, 43, 43, 255))
             .with_browser_accelerator_keys(false)
             .with_devtools(cfg!(debug_assertions))
             .with_ipc_handler(move |request| {
@@ -178,6 +186,12 @@ impl View {
                 format!("Could not show the window. JoyShift needs Microsoft Edge WebView2, which Windows 11 includes.\n\n{e}")
             })?;
         Ok(Self { page, window })
+    }
+
+    pub fn show_frame(&self) {
+        self.show(&Show::Frame {
+            maximized: self.window.is_maximized(),
+        });
     }
 
     pub fn show(&self, message: &Show) {

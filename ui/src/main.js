@@ -13,6 +13,13 @@ const send = message => window.ipc?.postMessage(JSON.stringify(message));
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const body = document.body;
 
+for (const type of ['minimize', 'maximize', 'close']) {
+  $(type).addEventListener('click', () => send({ type }));
+}
+$('drag-area').addEventListener('mousedown', event => {
+  if (event.button === 0) send({ type: event.detail === 2 ? 'maximize' : 'drag' });
+});
+
 // ---- Words -----------------------------------------------------------------
 
 const ACTIONS = {
@@ -430,6 +437,11 @@ $('editor').addEventListener('submit', e => {
 const ORDER = ['a', 'b', 'x', 'y', 'lb', 'rb', 'up', 'down', 'left', 'right', 'view', 'menu', 'home', 'ls', 'rs'];
 let rise = 0, lastBeat = -1, lastTick = -1;
 const receive = {
+  frame({ maximized }) {
+    body.classList.toggle('maximized', maximized);
+    $('maximize').title = maximized ? 'Restore' : 'Maximize';
+    $('maximize').setAttribute('aria-label', $('maximize').title);
+  },
   config(m) { app.config = m.config; app.paused = m.paused; writeVibration(); writeMouse(); for (const s of defaults) s.value = m.config.looks[s.dataset.kind]; writeLabels(); closeEditor(); refresh(); },
   rejected(m) { $('editor-error').textContent = m.error; },
   pad(m) {

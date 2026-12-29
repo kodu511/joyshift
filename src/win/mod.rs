@@ -142,6 +142,17 @@ fn start() -> Result<(), String> {
                 *flow = ControlFlow::Exit;
             }
             LoopEvent::WindowEvent {
+                event: WindowEvent::Resized(_),
+                window_id,
+                ..
+            } => {
+                if let Some(view) = &app.view
+                    && view.window.id() == window_id
+                {
+                    view.show_frame();
+                }
+            }
+            LoopEvent::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => app.close(),
@@ -185,7 +196,7 @@ impl Tray {
             &quit,
         ])
         .map_err(|e| format!("Could not make the menu: {e}"))?;
-        let (pixels, size) = icon();
+        let (pixels, size) = icon(32);
         let icon = TrayIconBuilder::new()
             .with_tooltip(NAME)
             .with_icon(Icon::from_rgba(pixels, size, size).expect("the icon has the right size"))
@@ -241,7 +252,7 @@ impl App {
             view.window.set_focus();
             return;
         }
-        match View::open(target, self.proxy.clone(), &mut self.context, icon()) {
+        match View::open(target, self.proxy.clone(), &mut self.context) {
             Ok(view) => self.view = Some(view),
             Err(e) => {
                 log!("{e}");
@@ -318,9 +329,17 @@ impl App {
     }
 
     fn asked(&mut self, text: &str) {
+        let Some(view) = &self.view else { return };
         match serde_json::from_str(text) {
+            Ok(Ask::Drag) => {
+                let _ = view.window.drag_window();
+            }
+            Ok(Ask::Minimize) => view.window.set_minimized(true),
+            Ok(Ask::Maximize) => view.window.set_maximized(!view.window.is_maximized()),
+            Ok(Ask::Close) => self.close(),
             Ok(Ask::Ready) => {
                 log!("window ready");
+                view.show_frame();
                 self.show_settings();
                 self.tell(Command::WindowOpened);
             }
@@ -386,24 +405,23 @@ impl App {
     }
 }
 
-/// Draws a small controller, so the program needs no separate icon file.
-fn icon() -> (Vec<u8>, u32) {
-    const N: i32 = 32;
-    let mut pixels = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let near = |cx, cy, r| (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
-            let body = (8..=23).contains(&x) && (8..=20).contains(&y) || near(8, 16, 8) || near(23, 16, 8);
-            let cross =
-                (5..=11).contains(&x) && (14..=16).contains(&y) || (7..=9).contains(&x) && (12..=18).contains(&y);
-            pixels.extend(if cross || near(21, 17, 1) || near(25, 13, 1) {
-                [0xFF, 0xFF, 0xFF, 0xFF]
-            } else if body {
-                [0x2F, 0x80, 0xED, 0xFF]
-            } else {
-                [0; 4]
-            });
+/// The tray and window use the same white silhouette as the executable.
+fn icon(size: u32) -> (Vec<u8>, u32) {
+    let ico = include_bytes!("../../joyshift.ico");
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let entry = ico[6..6 + count * 16]
+        .chunks_exact(16)
+        .find(|entry| entry[0] == size as u8) // ICO encodes 256 as zero.
+        .expect("requested icon size");
+    let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+    // Each image is a 32-bit DIB with a 40-byte header and bottom-up BGRA rows.
+    let row = size as usize * 4;
+    let start = offset + 40;
+    let mut pixels = Vec::with_capacity(row * size as usize);
+    for line in ico[start..start + row * size as usize].chunks_exact(row).rev() {
+        for pixel in line.chunks_exact(4) {
+            pixels.extend([pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
     }
-    (pixels, N as u32)
+    (pixels, size)
 }
