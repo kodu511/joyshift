@@ -20,7 +20,7 @@ use super::{
     window::Show,
 };
 use crate::{
-    config::{Config, MouseSettings, Vibration},
+    config::{Config, MouseSettings, SoundMode, Vibration},
     engine::{Engine, Output},
     mouse::Mouse,
     rumble::Motors,
@@ -127,10 +127,12 @@ impl Vibrator {
     }
 
     fn update(&mut self, now: Instant, config: &Config, paused: bool, pads: &HashMap<SDL_JoystickID, Pad>) {
-        if now < self.next {
+        // Send new movie impacts and stops on the next poll. Keep the
+        // normal Bluetooth interval for changes in a continuous rumble.
+        let early = now < self.next;
+        if early && (self.settings.mode != SoundMode::Movie || self.listener.is_none()) {
             return;
         }
-        self.next = now + VIBRATE_EVERY;
         if self.listener.is_some() && now >= self.next_game_check {
             self.next_game_check = now + GAME_CHECK_EVERY;
             // A game has its own vibration, which this would fight with.
@@ -149,8 +151,17 @@ impl Vibrator {
             _ => Motors::default(),
         };
         let scale = f32::from(self.settings.strength) / 100.0;
+        let sound = [motors.low * scale, motors.high * scale];
+        if early {
+            let stopped = sound == [0.0; 2] && self.shown != [0.0; 2];
+            let impact = sound[1] > self.shown[1] || sound[0] > self.shown[0] + 0.25;
+            if !stopped && !impact {
+                return;
+            }
+        }
+        self.next = now + VIBRATE_EVERY;
         // The window shows only the sound. Taps would look like beats there.
-        self.shown = [motors.low * scale, motors.high * scale];
+        self.shown = sound;
         let taps = self.taps.motors(now);
         let run = motors != Motors::default() || taps != [0.0; 2];
         if !run && !self.running {

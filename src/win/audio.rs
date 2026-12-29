@@ -39,6 +39,7 @@ const LOOPBACK: u32 = 0;
 const RATE: u32 = 48000;
 const CHANNELS: usize = 2;
 const POLL: Duration = Duration::from_millis(8);
+const MOVIE_POLL: Duration = Duration::from_millis(4);
 /// Windows sends nothing at all while nothing plays.
 const QUIET_AFTER: Duration = Duration::from_millis(60);
 
@@ -129,6 +130,7 @@ fn listen(output: &Mutex<(SoundMode, Motors)>, stop: &AtomicBool) -> Result<()> 
         let mut mode = output.lock().unwrap().0;
         let mut bass = Bass::new(RATE as f32, mode);
         let mut heard = Instant::now();
+        let mut idle = false;
         let mut checked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             while capture.GetNextPacketSize()? > 0 {
@@ -156,9 +158,18 @@ fn listen(output: &Mutex<(SoundMode, Motors)>, stop: &AtomicBool) -> Result<()> 
                     current.1 = result;
                 }
                 heard = Instant::now();
+                idle = false;
             }
-            if heard.elapsed() > QUIET_AFTER {
+            let movie = mode == SoundMode::Movie;
+            let timeout = if movie { QUIET_AFTER / 2 } else { QUIET_AFTER };
+            if !idle && heard.elapsed() > timeout {
                 output.lock().unwrap().1 = Motors::default();
+                // Some endpoints stop sending packets entirely. Discard the
+                // old scene before the next packet can wake its motors.
+                if movie {
+                    bass = Bass::new(RATE as f32, mode);
+                }
+                idle = true;
             }
             if checked.elapsed() > Duration::from_secs(1) {
                 checked = Instant::now();
@@ -167,7 +178,7 @@ fn listen(output: &Mutex<(SoundMode, Motors)>, stop: &AtomicBool) -> Result<()> 
                     return Ok(());
                 }
             }
-            thread::sleep(POLL);
+            thread::sleep(if movie { MOVIE_POLL } else { POLL });
         }
         client.Stop()
     }
