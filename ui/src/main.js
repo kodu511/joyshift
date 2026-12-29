@@ -285,8 +285,12 @@ function refresh() {
   writeStatus();
   if (!app.actionUntil) writeReadout();
 }
+const soundModes = document.querySelectorAll(".sound-mode button");
 function writeVibration() {
-  const { on, strength } = app.config.vibration;
+  const { on, strength, mode } = app.config.vibration;
+  for (const button of soundModes) {
+    button.setAttribute("aria-pressed", button.dataset.mode === mode);
+  }
   $('vibrate').checked = on; $('strength').disabled = !on; $('strength').value = strength;
   $('strength').style.setProperty('--fill', (strength - 5) / 95 * 100 + '%');
   $('percent').textContent = strength + '%';
@@ -317,9 +321,16 @@ $('split').addEventListener('change', () => changeMouse(true));
 function openMouse(open) { $('mouse-panel').hidden = !open; $('mouse-tab').setAttribute('aria-expanded', open); refresh(); }
 $('mouse-tab').addEventListener('click', () => { closeEditor(); openMouse($('mouse-panel').hidden); });
 function changeVibration(save) {
-  app.config.vibration = { on: $('vibrate').checked, strength: Number($('strength').value) };
+  app.config.vibration.on = $('vibrate').checked;
+  app.config.vibration.strength = Number($('strength').value);
   writeVibration();
   send({ type: 'vibration', ...app.config.vibration, save });
+}
+for (const button of soundModes) {
+  button.addEventListener("click", () => {
+    app.config.vibration.mode = button.dataset.mode;
+    changeVibration(true);
+  });
 }
 $('vibrate').addEventListener('change', () => changeVibration(true));
 $('strength').addEventListener('input', () => changeVibration(false));

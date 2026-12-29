@@ -46,6 +46,14 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("mouse_mode", Action::MouseMode),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SoundMode {
+    #[default]
+    Music,
+    Movie,
+}
+
 /// Vibration that follows the sound.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +62,8 @@ pub struct Vibration {
     /// In percent.
     #[serde(deserialize_with = "strength")]
     pub strength: u8,
+    #[serde(default)]
+    pub mode: SoundMode,
 }
 
 impl Default for Vibration {
@@ -61,6 +71,7 @@ impl Default for Vibration {
         Self {
             on: false,
             strength: 65,
+            mode: SoundMode::Music,
         }
     }
 }
@@ -477,7 +488,12 @@ mod tests {
             Vibration::default(),
             "older files still work"
         );
-        let vibration = Vibration { on: true, strength: 40 };
+        let old: Vibration = serde_json::from_str(r#"{"on":true,"strength":40}"#).unwrap();
+        assert_eq!(old.mode, SoundMode::Music);
+        let vibration = Vibration {
+            mode: SoundMode::Movie,
+            ..old
+        };
         save_vibration(&path, vibration).unwrap();
         let config = save_button(&path, "b", "keys:ctrl+f5").unwrap();
         assert_eq!(load(&path), Ok(config.clone()));

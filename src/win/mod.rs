@@ -349,11 +349,17 @@ impl App {
             }
             Ok(Ask::Mouse { on }) => self.tell(Command::Mouse(on)),
             Ok(Ask::MouseSettings { mouse, save }) => self.set_mouse(mouse, save),
-            Ok(Ask::Vibration { on, strength, save }) => {
+            Ok(Ask::Vibration {
+                on,
+                strength,
+                mode,
+                save,
+            }) => {
                 self.vibrate(
                     Vibration {
                         on,
                         strength: strength.min(100),
+                        mode,
                     },
                     save,
                 );

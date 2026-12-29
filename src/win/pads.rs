@@ -114,12 +114,16 @@ impl Vibrator {
     }
 
     fn set(&mut self, settings: Vibration) {
-        self.settings = settings;
         if !settings.on {
             self.listener = None;
-        } else if self.listener.is_none() {
-            self.listener = Some(Listener::start());
+        } else if let Some(listener) = &self.listener {
+            if settings.mode != self.settings.mode {
+                listener.set_mode(settings.mode);
+            }
+        } else {
+            self.listener = Some(Listener::start(settings.mode));
         }
+        self.settings = settings;
     }
 
     fn update(&mut self, now: Instant, config: &Config, paused: bool, pads: &HashMap<SDL_JoystickID, Pad>) {

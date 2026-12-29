@@ -23,6 +23,7 @@ use windows::Win32::{
 use windows::core::Result;
 
 use super::log::log;
+use crate::config::SoundMode;
 use crate::rumble::{Bass, Motors};
 
 #[cfg(not(feature = "simulate"))]
@@ -43,17 +44,17 @@ const QUIET_AFTER: Duration = Duration::from_millis(60);
 
 /// Listens until dropped.
 pub struct Listener {
-    motors: Arc<Mutex<Motors>>,
+    output: Arc<Mutex<(SoundMode, Motors)>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Listener {
-    pub fn start() -> Self {
+    pub fn start(mode: SoundMode) -> Self {
         let listener = Self {
-            motors: Arc::default(),
+            output: Arc::new(Mutex::new((mode, Motors::default()))),
             stop: Arc::default(),
         };
-        let (motors, stop) = (listener.motors.clone(), listener.stop.clone());
+        let (output, stop) = (listener.output.clone(), listener.stop.clone());
         thread::spawn(move || {
             unsafe {
                 // This only fails if the thread was already set up another way, which it was not.
@@ -62,7 +63,7 @@ impl Listener {
             let mut last_error = String::new();
             while !stop.load(Ordering::Relaxed) {
                 // Returns when the user changes the speakers or unplugs headphones, so start again.
-                if let Err(e) = listen(&motors, &stop) {
+                if let Err(e) = listen(&output, &stop) {
                     let error = e.to_string();
                     if error != last_error {
                         log!("sound: {error}. Trying again every second.");
@@ -70,14 +71,18 @@ impl Listener {
                     }
                     thread::sleep(Duration::from_secs(1));
                 }
-                *motors.lock().unwrap() = Motors::default();
+                output.lock().unwrap().1 = Motors::default();
             }
         });
         listener
     }
 
+    pub fn set_mode(&self, mode: SoundMode) {
+        *self.output.lock().unwrap() = (mode, Motors::default());
+    }
+
     pub fn motors(&self) -> Motors {
-        *self.motors.lock().unwrap()
+        self.output.lock().unwrap().1
     }
 }
 
@@ -97,7 +102,7 @@ fn device_id(device: &IMMDevice) -> Result<String> {
 }
 
 /// Listens to the current speakers until they change or `stop` is set.
-fn listen(motors: &Mutex<Motors>, stop: &AtomicBool) -> Result<()> {
+fn listen(output: &Mutex<(SoundMode, Motors)>, stop: &AtomicBool) -> Result<()> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let speakers = devices.GetDefaultAudioEndpoint(SOURCE, eConsole)?;
@@ -121,13 +126,19 @@ fn listen(motors: &Mutex<Motors>, stop: &AtomicBool) -> Result<()> {
         client.Start()?;
         log!("sound: listening to the speakers");
 
-        let mut bass = Bass::new(RATE as f32);
+        let mut mode = output.lock().unwrap().0;
+        let mut bass = Bass::new(RATE as f32, mode);
         let mut heard = Instant::now();
         let mut checked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             while capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                 capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                let selected = output.lock().unwrap().0;
+                if selected != mode {
+                    mode = selected;
+                    bass = Bass::new(RATE as f32, mode);
+                }
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
                 let result = if silent || data.is_null() {
                     bass.feed(std::iter::repeat_n(0.0, frames as usize))
@@ -140,11 +151,14 @@ fn listen(motors: &Mutex<Motors>, stop: &AtomicBool) -> Result<()> {
                     )
                 };
                 capture.ReleaseBuffer(frames)?;
-                *motors.lock().unwrap() = result;
+                let mut current = output.lock().unwrap();
+                if current.0 == mode {
+                    current.1 = result;
+                }
                 heard = Instant::now();
             }
             if heard.elapsed() > QUIET_AFTER {
-                *motors.lock().unwrap() = Motors::default();
+                output.lock().unwrap().1 = Motors::default();
             }
             if checked.elapsed() > Duration::from_secs(1) {
                 checked = Instant::now();

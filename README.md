@@ -62,9 +62,11 @@ Hold **View** and click the right stick to turn mouse mode on or off. **Mouse mo
 
 Holding View still gives the actions above. Mouse mode waits while a game is in front or JoyShift is paused, and is off each time JoyShift starts. It cannot click in programs that run as administrator.
 
-## Feel the music
+## Feel music and movies
 
-Turn on **Vibrate with sound**. The controller then follows whatever the PC is playing, as strongly as the slider says. Bass drums punch the heavy motor, bass notes make it hum, and snares and cymbals tap the light one. In the window, each grip fills with light as its motor runs, and every beat sends a wave through the grid. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
+Turn on **Vibrate with sound**. Choose **Music** or **Movie** and set the strength with the slider. In **Movie**, a sudden bass hit gives a punch, a sharp sound at the same time adds a tap, and sustained bass builds into a softer rumble. A bass-heavy score can also trigger these effects.
+
+In **Music**, the controller follows the beat of whatever the PC is playing. Bass drums punch the heavy motor, bass notes make it hum, and snares and cymbals tap the light one. In the window, each grip fills with light as its motor runs, and every beat sends a wave through the grid. It stops during games, while paused, and when nothing plays. It is off until you turn it on, because it uses more battery.
 
 ## Change the buttons
 

@@ -53,6 +53,10 @@
     <button id="mouse-tab" aria-expanded="false" aria-controls="mouse-panel"><i></i>Mouse mode</button>
     <div class="setting">
       <label class="switch"><input type="checkbox" id="vibrate" role="switch"><span>Vibrate with sound</span></label>
+      <div class="sound-mode" role="group" aria-label="Sound mode">
+        <button type="button" data-mode="music" aria-pressed="true">Music</button>
+        <button type="button" data-mode="movie" aria-pressed="false">Movie</button>
+      </div>
       <label class="strength"><span class="sr">Vibration strength</span><input type="range" id="strength" min="5" max="100" step="5"><output id="percent"></output></label>
     </div>
     <button id="edit" aria-pressed="false">Change buttons</button>

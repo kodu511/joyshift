@@ -15,7 +15,7 @@ use wry::{
 };
 
 use super::{Event, NAME};
-use crate::config::{Config, Looks, MouseSettings, Vibration};
+use crate::config::{Config, Looks, MouseSettings, SoundMode, Vibration};
 
 /// What the window is told.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -107,6 +107,8 @@ pub enum Ask {
     Vibration {
         on: bool,
         strength: u8,
+        #[serde(default)]
+        mode: SoundMode,
         /// False while the slider is still being dragged.
         save: bool,
     },

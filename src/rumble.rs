@@ -2,6 +2,8 @@
 
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 
+use crate::config::SoundMode;
+
 /// How strongly each motor should run, from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motors {
@@ -130,6 +132,10 @@ impl Hits {
 }
 
 pub struct Bass {
+    mode: SoundMode,
+    // Time spent in a continuous rumble, used to soften long scenes.
+    sustained: f32,
+    step: f32,
     bass: [LowPass; 2],
     treble: [LowPass; 2],
     drums: Hits,
@@ -139,7 +145,7 @@ pub struct Bass {
 }
 
 impl Bass {
-    pub fn new(rate: f32) -> Self {
+    pub fn new(rate: f32, mode: SoundMode) -> Self {
         let hits = |now: [f32; 2], usual: [f32; 2], jump, [hold, fade, gap]: [f32; 3]| Hits {
             now: Follower::new(now[0], now[1], rate),
             usual: Follower::new(usual[0], usual[1], rate),
@@ -153,12 +159,20 @@ impl Bass {
             strength: 0.0,
             step: 1.0 / rate,
         };
+        // A lower cutoff keeps deep voices from setting off Movie mode.
+        let cutoff = if mode == SoundMode::Movie { 62.0 } else { BASS_HZ };
         Self {
-            bass: [LowPass::new(BASS_HZ, rate), LowPass::new(BASS_HZ, rate)],
+            mode,
+            sustained: 0.0,
+            step: 1.0 / rate,
+            bass: [LowPass::new(cutoff, rate), LowPass::new(cutoff, rate)],
             treble: [LowPass::new(TREBLE_HZ, rate), LowPass::new(TREBLE_HZ, rate)],
-            drums: hits([0.004, 0.05], [0.09, 0.14], 1.35, [0.055, 0.06, 0.12]),
+            drums: match mode {
+                SoundMode::Music => hits([0.004, 0.05], [0.09, 0.14], 1.35, [0.055, 0.06, 0.12]),
+                SoundMode::Movie => hits([0.005, 0.04], [0.18, 0.09], 2.2, [0.05, 0.085, 0.1]),
+            },
             snaps: hits([0.001, 0.02], [0.05, 0.1], 2.0, [0.03, 0.025, 0.08]),
-            overall: Follower::new(0.005, 3.0, rate),
+            overall: Follower::new(0.005, if mode == SoundMode::Movie { 0.12 } else { 3.0 }, rate),
         }
     }
 
@@ -169,12 +183,31 @@ impl Bass {
             let bass = self.bass.iter_mut().fold(x, |x, f| f.run(x)).abs();
             let treble = self.treble.iter_mut().fold(x, |x, f| x - f.run(x)).abs();
             let loud = self.overall.level > SILENCE;
-            let bassy = self.drums.now.level > self.overall.level * START;
-            self.drums.run(bass, loud && bassy);
-            self.snaps.run(treble, loud && self.drums.since < IN_MUSIC);
+            match self.mode {
+                SoundMode::Music => {
+                    let bassy = self.drums.now.level > self.overall.level * START;
+                    self.drums.run(bass, loud && bassy);
+                    self.snaps.run(treble, loud && self.drums.since < IN_MUSIC);
+                }
+                SoundMode::Movie => {
+                    // Reject voices and isolated sharp sounds. The crack can come
+                    // just before the bass, so track both onsets independently.
+                    let deep = self.drums.now.level > self.overall.level * 0.32;
+                    self.drums.run(bass, loud && deep);
+                    self.snaps.run(treble, loud && treble > self.overall.level * 0.2);
+                    if loud && deep {
+                        self.sustained = (self.sustained + self.step).min(3.0);
+                    } else {
+                        self.sustained = (self.sustained - 4.0 * self.step).max(0.0);
+                    }
+                }
+            }
         }
         if self.overall.level < SILENCE {
             return Motors::default();
+        }
+        if self.mode == SoundMode::Movie {
+            return self.movie_motors();
         }
         let held = self.drums.usual.level;
         let hum = if held > self.overall.level * START {
@@ -190,6 +223,27 @@ impl Bass {
             } else {
                 0.0
             })),
+        }
+    }
+
+    fn movie_motors(&self) -> Motors {
+        // A brief crack and a deep hit must arrive within 35 ms of each other.
+        let impact = self.drums.since < 0.5 && (self.drums.since - self.snaps.since).abs() <= 0.035;
+        let hit = self.drums.level();
+        let tap = if impact { self.snaps.level().min(hit) } else { 0.0 };
+
+        // Fade in the rolling part over a quarter second, then gradually
+        // reduce its strength during a long, steady engine or soundtrack.
+        let build = (self.sustained / 0.25).min(1.0);
+        let soften = 1.0 - 0.5 * (self.sustained / 3.0);
+        let rumble = if self.drums.usual.level > self.overall.level * 0.32 {
+            0.65 * build * soften * (self.drums.usual.level / self.drums.loudest.level).min(1.0)
+        } else {
+            0.0
+        };
+        Motors {
+            low: motor((if impact { hit } else { 0.30 * hit }).max(rumble)),
+            high: motor(0.8 * tap),
         }
     }
 }
@@ -210,9 +264,55 @@ mod tests {
     const BLOCK: usize = 480; // 10 ms
 
     fn play(seconds: f32, sound: impl Fn(f32) -> f32) -> Vec<Motors> {
+        play_mode(SoundMode::Music, seconds, sound)
+    }
+
+    fn play_mode(mode: SoundMode, seconds: f32, sound: impl Fn(f32) -> f32) -> Vec<Motors> {
         let samples: Vec<f32> = (0..(seconds * RATE) as usize).map(|i| sound(i as f32 / RATE)).collect();
-        let mut bass = Bass::new(RATE);
+        let mut bass = Bass::new(RATE, mode);
         samples.chunks(BLOCK).map(|c| bass.feed(c.iter().copied())).collect()
+    }
+
+    #[test]
+    fn movie_impact_taps_then_fades_before_dialogue() {
+        let motors = play_mode(SoundMode::Movie, 2.0, |t| {
+            let time = t - 0.5;
+            if time < 0.0 {
+                voice(t)
+            } else {
+                0.6 * (-time * 9.0).exp() * (TAU * 48.0 * time).sin()
+                    + 0.7 * (-time * 55.0).exp() * hiss(t)
+                    + if time > 0.25 { voice(t) + snare(t) } else { 0.0 }
+            }
+        });
+        assert!(motors[50..55].iter().any(|m| m.high > 0.4 && m.low > 0.6));
+        assert!(motors[65..].iter().all(|m| m.high == 0.0));
+        assert!(motors[110..].iter().all(|m| *m == Motors::default()));
+    }
+
+    #[test]
+    fn movie_ignores_dialogue_and_sharp_sounds_without_bass() {
+        for pitch in [80.0, 140.0] {
+            let motors = play_mode(SoundMode::Movie, 3.0, |t| voiced(t, pitch) + snare(t));
+            assert!(motors.iter().all(|m| *m == Motors::default()), "voice at {pitch} Hz");
+        }
+    }
+
+    #[test]
+    fn movie_engine_builds_softens_and_stops() {
+        let motors = play_mode(SoundMode::Movie, 5.0, |t| {
+            let volume = (t * 3.0).min(1.0) * (4.0 - t).clamp(0.0, 1.0);
+            volume * 0.4 * (TAU * 45.0 * t).sin()
+        });
+        assert!(motors.iter().all(|m| m.high == 0.0));
+        assert!(
+            motors[60].low > motors[10].low,
+            "early {:?}, built {:?}",
+            motors[10],
+            motors[60]
+        );
+        assert!(motors[250].low < motors[60].low && motors[250].low > 0.2);
+        assert_eq!(motors[499], Motors::default());
     }
 
     /// A drum hit twice a second.
@@ -223,7 +323,11 @@ mod tests {
 
     /// A voice-like sound: 140 Hz with overtones, in syllables.
     fn voice(t: f32) -> f32 {
-        let tone: f32 = (1..12).map(|n| (TAU * 140.0 * n as f32 * t).sin() / n as f32).sum();
+        voiced(t, 140.0)
+    }
+
+    fn voiced(t: f32, pitch: f32) -> f32 {
+        let tone: f32 = (1..12).map(|n| (TAU * pitch * n as f32 * t).sin() / n as f32).sum();
         0.25 * tone * (TAU * 2.0 * t).sin().max(0.0)
     }
 
