@@ -2,11 +2,11 @@
 
 Hold one controller button and use the others to control the PC. Written in Rust, for Windows.
 
-[Download JoyShift 2.0 for Windows](https://github.com/kodu511/joyshift/releases/tag/v2.0) · [Release notes](RELEASE_NOTES.md)
+[Download JoyShift 2.1 for Windows](https://github.com/kodu511/joyshift/releases/tag/v2.1) · [Release notes](RELEASE_NOTES.md)
 
 ## Use it
 
-1. Extract the ZIP and open `joyshift.exe`. Version 2.0 requires 64-bit Windows 10 or 11, Microsoft Edge WebView2 Runtime and the Microsoft Visual C++ x64 Redistributable. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense, DualSense grid, Xbox or Xbox grid) and the color of the waves.
+1. Extract the ZIP and open `joyshift.exe`. Version 2.1 requires 64-bit Windows 10 or 11, Microsoft Edge WebView2 Runtime and the Microsoft Visual C++ x64 Redistributable. The window shows a live 3D copy of your controller: buttons, sticks and triggers move with yours, and it shakes when yours vibrates. Drag it to turn it. The sliders at the top right change which controller it looks like (light grid, dark grid, DualSense, DualSense grid, Xbox or Xbox grid) and the color of the waves.
 2. Connect a controller. JoyShift switches to the look for its kind: Xbox, DualSense for PlayStation, or Dark grid for any other. **Default looks** at the top right changes these. Some controllers from other brands report themselves as Xbox, so they get the Xbox look.
 3. Hold **View** (Share or Create on PlayStation) and press another button:
 

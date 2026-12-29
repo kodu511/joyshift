@@ -1,3 +1,21 @@
+# JoyShift 2.1
+
+JoyShift has a new white Xbox One icon in the tray and on the window. The controller window now has a borderless frame. Drag the top edge to move it, or use the controls in the upper right to minimize, maximize or restore it. Closing the window returns JoyShift to the tray.
+
+## Install or upgrade
+
+Download `JoyShift-2.1-windows.zip` and extract it. Quit JoyShift from the tray before replacing an older copy of `joyshift.exe`. Keep your existing `config.json` beside the executable to retain your settings.
+
+Run `joyshift.exe` and connect your controller. This unsigned x64 build requires Windows 10 or 11, Microsoft Edge WebView2 Runtime and the Microsoft Visual C++ x64 Redistributable.
+
+## Model credits
+- DualSense model: based on ["Dualsense"](https://sketchfab.com/3d-models/dualsense-98bcc300aba0450a83f7a044f616b544) by [Chizuko V](https://sketchfab.com/chizuk0), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Cut into moving parts and recolored.
+- Xbox model: based on ["Xbox Elite Controller"](https://sketchfab.com/3d-models/xbox-elite-controller-32aad0ff25f7446b8afe649ea3cc9e43) by [Rusfort](https://sketchfab.com/Rusfort), [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/). Reshaped into the standard controller, recolored and cut into moving parts.
+
+DualSense and PlayStation are trademarks of Sony. Xbox is a trademark of Microsoft. Neither company has anything to do with JoyShift.
+
+---
+
 # JoyShift 2.0
 
 ## Mouse mode
